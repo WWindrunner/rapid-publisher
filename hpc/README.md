@@ -1,19 +1,22 @@
 # HPC automation
 
-`run_daily.sh` publishes every directory containing `metadata.json` (publisher checksum checks make reruns inexpensive), protects `archive`, regenerates and uploads `catalog.json`, then deletes verified local scenes older than the retention period. `set -e` ensures cleanup never runs after a failed publication or catalog upload.
+`run_daily.sh` first normalizes retained `daily_results/YYYY-MM-DD/S1*/` folders, then publishes every prepared scene, regenerates and uploads `catalog.json`, and finally deletes verified upload copies older than the retention period. Dates outside the retention window are not recopied. Original processing results are never deleted. Publisher checksum checks make reruns inexpensive, `archive` is protected, and `set -e` ensures cleanup never runs after a failure.
 
-Required setup:
+Create the recommended Conda environment and set up permissions:
 
 ```bash
+conda env create -f environment.yml
 chmod 700 hpc/run_daily.sh
 chmod 600 "$HOME/.rapid-r2.env"
 ```
 
-Optional overrides are `RAPID_PROJECT_DIR`, `RAPID_RESULTS_DIR`, `RAPID_ENV_FILE`, `RAPID_VENV_DIR`, and `RAPID_RETENTION_DAYS` (default `60`). Run it manually once before scheduling:
+The defaults match `/shared/stormcenter/Shen/retrieval/RAPID/daily_results` and `daily_results_upload`. Optional overrides are `RAPID_PROJECT_DIR`, `RAPID_SOURCE_RESULTS_DIR`, `RAPID_RESULTS_DIR`, `RAPID_ENV_FILE`, `RAPID_CONDA_ENV`, and `RAPID_RETENTION_DAYS` (default `60`). Set `RAPID_CONDA_ENV` to an empty string to use `RAPID_VENV_DIR` instead. Load the cluster's Conda module before invoking the script, then run it manually once before scheduling:
 
 ```bash
 bash hpc/run_daily.sh
 ```
+
+`RAPID_LOCATION` in `.rapid-r2.env` supplies the location label written to every generated metadata file; its default is `Unknown`.
 
 For cron, use an absolute project path:
 

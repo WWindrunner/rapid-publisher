@@ -3,23 +3,42 @@ set -euo pipefail
 
 # Override these in the scheduler environment when paths differ.
 RAPID_PROJECT_DIR="${RAPID_PROJECT_DIR:-$HOME/rapid-publisher}"
-RAPID_RESULTS_DIR="${RAPID_RESULTS_DIR:-/scratch/$USER/rapid-results}"
+RAPID_SOURCE_RESULTS_DIR="${RAPID_SOURCE_RESULTS_DIR:-/shared/stormcenter/Shen/retrieval/RAPID/daily_results}"
+RAPID_RESULTS_DIR="${RAPID_RESULTS_DIR:-/shared/stormcenter/Shen/retrieval/RAPID/daily_results_upload}"
 RAPID_ENV_FILE="${RAPID_ENV_FILE:-$HOME/.rapid-r2.env}"
 RAPID_VENV_DIR="${RAPID_VENV_DIR:-$HOME/.venvs/rapid-publisher}"
+RAPID_CONDA_ENV="${RAPID_CONDA_ENV:-rapid-publisher}"
 RAPID_RETENTION_DAYS="${RAPID_RETENTION_DAYS:-60}"
 
 if [[ ! -f "$RAPID_ENV_FILE" ]]; then
   echo "Missing environment file: $RAPID_ENV_FILE" >&2
   exit 1
 fi
-if [[ ! -d "$RAPID_RESULTS_DIR" ]]; then
-  echo "Missing results directory: $RAPID_RESULTS_DIR" >&2
+if [[ ! -d "$RAPID_SOURCE_RESULTS_DIR" ]]; then
+  echo "Missing source results directory: $RAPID_SOURCE_RESULTS_DIR" >&2
   exit 1
 fi
 
-source "$RAPID_VENV_DIR/bin/activate"
+if [[ -n "$RAPID_CONDA_ENV" ]]; then
+  if ! command -v conda >/dev/null 2>&1; then
+    echo "Conda is unavailable; load the cluster Conda module before running this script" >&2
+    exit 1
+  fi
+  conda_base="$(conda info --base)"
+  source "$conda_base/etc/profile.d/conda.sh"
+  conda activate "$RAPID_CONDA_ENV"
+else
+  source "$RAPID_VENV_DIR/bin/activate"
+fi
 source "$RAPID_ENV_FILE"
 cd "$RAPID_PROJECT_DIR"
+
+mkdir -p "$RAPID_RESULTS_DIR"
+python -m prepare.prepare_daily \
+  "$RAPID_SOURCE_RESULTS_DIR" \
+  "$RAPID_RESULTS_DIR" \
+  --newer-than-days "$RAPID_RETENTION_DAYS" \
+  --verbose
 
 while IFS= read -r -d '' metadata_path; do
   scene_dir="$(dirname "$metadata_path")"

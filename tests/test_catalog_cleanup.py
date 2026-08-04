@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from catalog.generator import generate_catalog, scan_local, upload_catalog
@@ -54,11 +55,13 @@ class CatalogTests(unittest.TestCase):
 
 
 class CleanupTests(unittest.TestCase):
-    def _scene(self, root: Path, relative: str, verified=True):
+    def _scene(self, root: Path, relative: str, verified=True, acquisition_time=None):
         scene = root / relative
         scene.mkdir(parents=True)
         (scene / "data.bin").write_bytes(b"data")
         (scene / ".rapid-upload.json").write_text(json.dumps({"verified": verified, "files": [{}]}), encoding="utf-8")
+        if acquisition_time:
+            (scene / "metadata.json").write_text(json.dumps({"acquisition_time": acquisition_time}), encoding="utf-8")
         return scene
 
     def test_dry_run_and_archive_protection(self):
@@ -72,6 +75,16 @@ class CleanupTests(unittest.TestCase):
             cleanup(root, dry_run=False)
             self.assertFalse(removable.exists())
             self.assertTrue(protected.exists())
+
+    def test_age_filter_uses_acquisition_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = (datetime.now(timezone.utc) - timedelta(days=61)).isoformat()
+            recent = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+            old_scene = self._scene(root, "old", acquisition_time=old)
+            recent_scene = self._scene(root, "recent", acquisition_time=recent)
+            self.assertEqual(find_candidates(root, older_than_days=60), [old_scene])
+            self.assertTrue(recent_scene.exists())
 
 
 if __name__ == "__main__":

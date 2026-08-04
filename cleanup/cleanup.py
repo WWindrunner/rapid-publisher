@@ -25,6 +25,17 @@ def _verified(scene: Path) -> bool:
         return False
 
 
+def _scene_time(scene: Path) -> datetime:
+    """Use acquisition time for retention, falling back to directory mtime."""
+    try:
+        metadata = json.loads((scene / "metadata.json").read_text(encoding="utf-8"))
+        value = str(metadata["acquisition_time"]).replace("Z", "+00:00")
+        acquired = datetime.fromisoformat(value)
+        return acquired.replace(tzinfo=timezone.utc) if acquired.tzinfo is None else acquired.astimezone(timezone.utc)
+    except (OSError, KeyError, ValueError, TypeError, json.JSONDecodeError):
+        return datetime.fromtimestamp(scene.stat().st_mtime, timezone.utc)
+
+
 def find_candidates(root: Path, older_than_days: int | None = None) -> list[Path]:
     root = root.resolve()
     cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days) if older_than_days is not None else None
@@ -34,8 +45,7 @@ def find_candidates(root: Path, older_than_days: int | None = None) -> list[Path
         if _is_archive(scene, root) or not _verified(scene):
             continue
         if cutoff is not None:
-            modified = datetime.fromtimestamp(scene.stat().st_mtime, timezone.utc)
-            if modified >= cutoff:
+            if _scene_time(scene) >= cutoff:
                 continue
         candidates.append(scene)
     return sorted(candidates)

@@ -5,6 +5,7 @@ Independent Python and Linux HPC pipeline for publishing RAPID flood results to 
 ## Components
 
 - `publisher/`: recursively uploads and verifies a scene; unchanged objects are skipped by size and SHA-256.
+- `prepare/`: copies only final TIFF/preview products from dated processing outputs and generates spatial metadata.
 - `catalog/`: scans local scenes or R2, generates `catalog.json`, uploads it to R2, and verifies it.
 - `cleanup/`: removes only locally verified scenes, supports dry-run and age limits, and always protects `archive/`.
 - `hpc/`: fail-safe daily runner plus a Slurm template.
@@ -27,7 +28,14 @@ rapid-v2-results/
 
 ## Installation
 
-Run from the repository root with Python 3.10 or newer:
+For Conda on the HPC, run from the repository root:
+
+```bash
+conda env create -f environment.yml
+conda activate rapid-publisher
+```
+
+Alternatively, use Python 3.10 or newer with venv:
 
 ```bash
 python3 -m venv "$HOME/.venvs/rapid-publisher"
@@ -43,7 +51,14 @@ Copy the variables in `publisher/.env.example` to a protected environment file. 
 source "$HOME/.venvs/rapid-publisher/bin/activate"
 source "$HOME/.rapid-r2.env"
 
-python -m publisher.publisher /scratch/$USER/rapid-results/SCENE_ID --verbose
+python -m prepare.prepare_daily \
+  /shared/stormcenter/Shen/retrieval/RAPID/daily_results \
+  /shared/stormcenter/Shen/retrieval/RAPID/daily_results_upload \
+  --date 2026-08-04 --verbose
+
+python -m publisher.publisher \
+  /shared/stormcenter/Shen/retrieval/RAPID/daily_results_upload/2026-08-04/SCENE_ID \
+  --verbose
 python -m catalog.generator --source r2 --output catalog.json --upload-r2
 python -m cleanup.cleanup /scratch/$USER/rapid-results --older-than-days 60
 python -m cleanup.cleanup /scratch/$USER/rapid-results --older-than-days 60 --execute

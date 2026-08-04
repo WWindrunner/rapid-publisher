@@ -1,0 +1,7 @@
+name: rapid-publisher
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - rasterio>=1.3,<2
+  - boto3>=1.34,<2
