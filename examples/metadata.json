@@ -1,0 +1,9 @@
+{
+  "scene_id": "S1A_IW_20260804T121530_demo",
+  "satellite": "Sentinel-1A",
+  "acquisition_time": "2026-08-04T12:15:30Z",
+  "processed_time": "2026-08-04T13:02:10Z",
+  "location": "Example River Basin",
+  "bbox": [-95.5, 29.1, -94.7, 29.8],
+  "center": [-95.1, 29.45]
+}

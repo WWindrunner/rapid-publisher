@@ -1,0 +1,63 @@
+# RAPID Publisher
+
+Independent Python and Linux HPC pipeline for publishing RAPID flood results to Cloudflare R2. This repository contains no website build and does not require Node.js.
+
+## Components
+
+- `publisher/`: recursively uploads and verifies a scene; unchanged objects are skipped by size and SHA-256.
+- `catalog/`: scans local scenes or R2, generates `catalog.json`, uploads it to R2, and verifies it.
+- `cleanup/`: removes only locally verified scenes, supports dry-run and age limits, and always protects `archive/`.
+- `hpc/`: fail-safe daily runner plus a Slurm template.
+- `examples/`: metadata contract example.
+- `tests/`: unit tests with a simulated S3 service.
+
+## R2 object layout
+
+```text
+rapid-v2-results/
+|-- catalog.json
+`-- scenes/
+    `-- 202608/
+        `-- <scene_id>/
+            |-- Morph_final.tif
+            |-- quicklook.png
+            |-- quicklook_map.png
+            `-- metadata.json
+```
+
+## Installation
+
+Run from the repository root with Python 3.10 or newer:
+
+```bash
+python3 -m venv "$HOME/.venvs/rapid-publisher"
+source "$HOME/.venvs/rapid-publisher/bin/activate"
+python -m pip install -r requirements.txt
+```
+
+Copy the variables in `publisher/.env.example` to a protected environment file. `R2_PUBLIC_BASE_URL` must be the public custom domain or R2 development URL, not the authenticated S3 endpoint. Never commit credentials.
+
+## Manual workflow
+
+```bash
+source "$HOME/.venvs/rapid-publisher/bin/activate"
+source "$HOME/.rapid-r2.env"
+
+python -m publisher.publisher /scratch/$USER/rapid-results/SCENE_ID --verbose
+python -m catalog.generator --source r2 --output catalog.json --upload-r2
+python -m cleanup.cleanup /scratch/$USER/rapid-results --older-than-days 60
+python -m cleanup.cleanup /scratch/$USER/rapid-results --older-than-days 60 --execute
+```
+
+The first cleanup command is a dry-run. See `hpc/README.md` before scheduling `hpc/run_daily.sh`.
+
+## Catalog contract
+
+The public document contains `schema_version`, `generated_at`, `scene_count`, and a `scenes` array. Each scene has identifiers, timestamps, location, `[west, south, east, north]` bounds, `[longitude, latitude]` center, four public URLs, and TIFF size in MiB. Results are sorted newest first.
+
+## Tests
+
+```bash
+PYTHONPATH=. python -m unittest discover -s tests -v
+python -m py_compile publisher/publisher.py catalog/generator.py cleanup/cleanup.py
+```

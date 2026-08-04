@@ -1,0 +1,1 @@
+"""RAPID catalog generation."""

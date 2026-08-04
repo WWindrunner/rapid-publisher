@@ -1,0 +1,61 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from botocore.exceptions import ClientError
+from publisher.publisher import PublishConfig, PublishError, publish_scene
+
+
+class FakeS3:
+    def __init__(self):
+        self.objects = {}
+        self.upload_count = 0
+
+    def head_object(self, Bucket, Key):
+        try:
+            item = self.objects[(Bucket, Key)]
+        except KeyError:
+            raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
+        return {"ContentLength": len(item["body"]), "Metadata": item["metadata"]}
+
+    def upload_file(self, path, bucket, key, ExtraArgs):
+        self.upload_count += 1
+        self.objects[(bucket, key)] = {"body": Path(path).read_bytes(), "metadata": ExtraArgs["Metadata"]}
+
+
+class PublisherTests(unittest.TestCase):
+    def _make_scene(self, root):
+        scene = root / "scene-one"
+        scene.mkdir()
+        metadata = {"scene_id": "scene-one", "acquisition_time": "2026-08-04T12:00:00Z"}
+        (scene / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+        for name in ("Morph_final.tif", "quicklook.png", "quicklook_map.png"):
+            (scene / name).write_bytes(name.encode())
+        return scene
+
+    def test_upload_verify_and_skip_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scene = self._make_scene(Path(tmp))
+            client = FakeS3()
+            config = PublishConfig("bucket", "https://api.example", "https://public.example")
+            first = publish_scene(scene, config, client=client)
+            self.assertTrue(first["verified"])
+            self.assertEqual(client.upload_count, 4)
+            second = publish_scene(scene, config, client=client)
+            self.assertEqual(client.upload_count, 4)
+            self.assertTrue(all(item["action"] == "skipped" for item in second["files"]))
+            self.assertTrue((scene / ".rapid-upload.json").is_file())
+
+    def test_rejects_path_like_scene_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scene = self._make_scene(Path(tmp))
+            metadata = json.loads((scene / "metadata.json").read_text())
+            metadata["scene_id"] = "../escape"
+            (scene / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+            with self.assertRaises(PublishError):
+                publish_scene(scene, PublishConfig("b", "e", "p"), client=FakeS3())
+
+
+if __name__ == "__main__":
+    unittest.main()
