@@ -41,9 +41,13 @@ class PublisherTests(unittest.TestCase):
             config = PublishConfig("bucket", "https://api.example", "https://public.example")
             first = publish_scene(scene, config, client=client)
             self.assertTrue(first["verified"])
-            self.assertEqual(client.upload_count, 4)
+            self.assertEqual(client.upload_count, 2)
+            self.assertEqual(
+                {key.rsplit("/", 1)[-1] for _, key in client.objects},
+                {"Morph_final.tif", "metadata.json"},
+            )
             second = publish_scene(scene, config, client=client)
-            self.assertEqual(client.upload_count, 4)
+            self.assertEqual(client.upload_count, 2)
             self.assertTrue(all(item["action"] == "skipped" for item in second["files"]))
             self.assertTrue((scene / ".rapid-upload.json").is_file())
 

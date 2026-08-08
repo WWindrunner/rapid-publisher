@@ -36,8 +36,6 @@ def _record(metadata: dict[str, Any], scene_id: str, urls: dict[str, str], size:
         "location": metadata["location"],
         "bbox": metadata["bbox"],
         "center": metadata["center"],
-        "quicklook_url": urls["quicklook.png"],
-        "quicklook_map_url": urls["quicklook_map.png"],
         "result_url": urls["Morph_final.tif"],
         "metadata_url": urls["metadata.json"],
         "file_size_mb": round(size / (1024 * 1024), 3),
@@ -51,7 +49,7 @@ def scan_local(root: Path, public_base_url: str, prefix: str = "scenes") -> Iter
         scene_id = str(metadata.get("scene_id") or scene.name)
         acquisition = datetime.fromisoformat(str(metadata["acquisition_time"]).replace("Z", "+00:00"))
         key_root = f"{prefix.strip('/')}/{acquisition:%Y%m}/{scene_id}"
-        names = ("quicklook.png", "quicklook_map.png", "Morph_final.tif", "metadata.json")
+        names = ("Morph_final.tif", "metadata.json")
         missing = [name for name in names if not (scene / name).is_file()]
         if missing:
             raise ValueError(f"Scene {scene_id} missing files: {', '.join(missing)}")
@@ -69,7 +67,7 @@ def scan_r2(client: Any, bucket: str, public_base_url: str, prefix: str = "scene
         root = key.rsplit("/", 1)[0]
         metadata = json.loads(client.get_object(Bucket=bucket, Key=key)["Body"].read())
         scene_id = str(metadata.get("scene_id") or root.rsplit("/", 1)[-1])
-        names = ("quicklook.png", "quicklook_map.png", "Morph_final.tif", "metadata.json")
+        names = ("Morph_final.tif", "metadata.json")
         missing = [name for name in names if f"{root}/{name}" not in objects]
         if missing:
             raise ValueError(f"Scene {scene_id} missing R2 objects: {', '.join(missing)}")

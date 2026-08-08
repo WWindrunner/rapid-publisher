@@ -4,7 +4,7 @@ Independent Python and Linux HPC pipeline for publishing RAPID flood results to 
 
 ## Components
 
-- `publisher/`: recursively uploads and verifies a scene; unchanged objects are skipped by size and SHA-256.
+- `publisher/`: uploads and verifies only a scene's TIFF and metadata; unchanged objects are skipped by size and SHA-256. Prepared quicklooks remain local.
 - `prepare/`: copies only final TIFF/preview products from dated processing outputs and generates spatial metadata.
 - `catalog/`: scans local scenes or R2, generates `catalog.json`, uploads it to R2, and verifies it.
 - `cleanup/`: removes only locally verified scenes, supports dry-run and age limits, and always protects `archive/`.

@@ -20,6 +20,7 @@ from botocore.exceptions import ClientError
 
 LOG = logging.getLogger("rapid.publisher")
 RECEIPT_NAME = ".rapid-upload.json"
+PUBLISH_FILES = ("Morph_final.tif", "metadata.json")
 
 
 class PublishError(RuntimeError):
@@ -119,16 +120,15 @@ def publish_scene(
     metadata = _metadata(scene_dir)
     scene_id = str(metadata.get("scene_id") or scene_dir.name)
     _validate_scene_id(scene_id)
-    required_files = ("Morph_final.tif", "quicklook.png", "quicklook_map.png", "metadata.json")
-    missing_files = [name for name in required_files if not (scene_dir / name).is_file()]
+    missing_files = [name for name in PUBLISH_FILES if not (scene_dir / name).is_file()]
     if missing_files:
         raise PublishError("Required scene files are missing: " + ", ".join(missing_files))
     month = _scene_month(scene_id, metadata)
     root_key = "/".join(part for part in (config.prefix.strip("/"), month, scene_id) if part)
     client = client or boto3.client("s3", endpoint_url=config.endpoint_url, region_name=config.region)
-    files = sorted(p for p in scene_dir.rglob("*") if p.is_file() and p.name != RECEIPT_NAME)
-    if not files:
-        raise PublishError(f"No files found in {scene_dir}")
+    # The preparation directory intentionally retains quicklooks for inspection,
+    # but the website only needs metadata and the downloadable TIFF in R2.
+    files = [scene_dir / name for name in PUBLISH_FILES]
 
     uploaded: list[dict[str, Any]] = []
     for path in files:

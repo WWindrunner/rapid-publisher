@@ -1,6 +1,6 @@
 # Data Publisher
 
-Uploads one scene recursively to Cloudflare R2, skips objects whose size and SHA-256 match, verifies every object, and writes `.rapid-upload.json` only after the full upload succeeds.
+Uploads only `Morph_final.tif` and `metadata.json` from one scene to Cloudflare R2, skips objects whose size and SHA-256 match, verifies every object, and writes `.rapid-upload.json` only after the full upload succeeds. Locally prepared quicklooks remain available for inspection but are not uploaded.
 
 ```powershell
 python -m pip install -r publisher/requirements.txt

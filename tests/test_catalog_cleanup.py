@@ -24,8 +24,6 @@ class CatalogTests(unittest.TestCase):
                 "center": [1, 1],
             }
             (scene / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
-            for name in ("quicklook.png", "quicklook_map.png"):
-                (scene / name).write_bytes(b"image")
             (scene / "Morph_final.tif").write_bytes(b"x" * 1024)
             records = list(scan_local(root, "https://public.example"))
             output = root / "catalog.json"
@@ -33,6 +31,8 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(result["scene_count"], 1)
             self.assertIn("scene%20a%20safe%20id", records[0]["result_url"])
             self.assertEqual(records[0]["file_size_mb"], 0.001)
+            self.assertNotIn("quicklook_url", records[0])
+            self.assertNotIn("quicklook_map_url", records[0])
 
     def test_catalog_upload_is_verified(self):
         class FakeClient:
