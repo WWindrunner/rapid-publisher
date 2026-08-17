@@ -21,7 +21,7 @@ from typing import Any, Iterable
 import fiona
 import rasterio
 from rasterio.warp import transform_bounds
-from shapely.geometry import Point, shape
+from shapely.geometry import box, shape
 
 LOG = logging.getLogger("rapid.prepare")
 DATE_RE = re.compile(r"^20\d{2}-[01]\d-[0-3]\d$")
@@ -33,6 +33,8 @@ REQUIRED_SOURCES = {
 }
 COUNTRY_BOUNDARIES_URL = "https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip"
 COUNTRY_BOUNDARIES_FILENAME = "ne_10m_admin_0_countries.zip"
+US_STATE_BOUNDARIES_URL = "https://www2.census.gov/geo/tiger/GENZ2025/shp/cb_2025_us_state_500k.zip"
+US_STATE_BOUNDARIES_FILENAME = "cb_2025_us_state_500k.zip"
 
 
 class PrepareError(RuntimeError):
@@ -96,8 +98,13 @@ def _default_boundaries_path() -> Path:
     return cache_root / "rapid-publisher" / "natural-earth" / COUNTRY_BOUNDARIES_FILENAME
 
 
-def _download_country_boundaries(destination: Path, url: str = COUNTRY_BOUNDARIES_URL) -> None:
-    """Download the small Natural Earth archive once and atomically cache it."""
+def _default_us_state_boundaries_path() -> Path:
+    cache_root = Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return cache_root / "rapid-publisher" / "census" / US_STATE_BOUNDARIES_FILENAME
+
+
+def _download_vector_archive(destination: Path, url: str, required_stem: str) -> None:
+    """Download a vector archive once, validate it, and atomically cache it."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
     try:
@@ -107,19 +114,19 @@ def _download_country_boundaries(destination: Path, url: str = COUNTRY_BOUNDARIE
             shutil.copyfileobj(response, stream)
             temporary = Path(stream.name)
         if not zipfile.is_zipfile(temporary):
-            raise PrepareError(f"Downloaded country boundaries are not a valid ZIP archive: {url}")
+            raise PrepareError(f"Downloaded boundaries are not a valid ZIP archive: {url}")
         with zipfile.ZipFile(temporary) as archive:
             names = set(archive.namelist())
-            required = {"ne_10m_admin_0_countries.shp", "ne_10m_admin_0_countries.dbf", "ne_10m_admin_0_countries.shx"}
+            required = {f"{required_stem}.shp", f"{required_stem}.dbf", f"{required_stem}.shx"}
             if not required.issubset(names):
-                raise PrepareError(f"Downloaded country boundaries are incomplete: {url}")
+                raise PrepareError(f"Downloaded boundaries are incomplete: {url}")
         os.replace(temporary, destination)
         temporary = None
-        LOG.info("CACHED country boundaries at %s", destination)
+        LOG.info("CACHED boundaries at %s", destination)
     except PrepareError:
         raise
     except (OSError, urllib.error.URLError, zipfile.BadZipFile) as exc:
-        raise PrepareError(f"Cannot download country boundaries from {url}: {exc}") from exc
+        raise PrepareError(f"Cannot download boundaries from {url}: {exc}") from exc
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -129,7 +136,7 @@ def _download_country_boundaries(destination: Path, url: str = COUNTRY_BOUNDARIE
 def _country_records(boundaries_path: str) -> tuple[tuple[str, str, Any], ...]:
     path = Path(boundaries_path)
     if not path.is_file():
-        _download_country_boundaries(path)
+        _download_vector_archive(path, COUNTRY_BOUNDARIES_URL, "ne_10m_admin_0_countries")
     source = f"zip://{path}" if path.suffix.lower() == ".zip" else str(path)
     try:
         with fiona.open(source) as countries:
@@ -146,20 +153,59 @@ def _country_records(boundaries_path: str) -> tuple[tuple[str, str, Any], ...]:
         raise PrepareError(f"Cannot read country boundaries from {path}: {exc}") from exc
 
 
-def _match_country(center: list[float], records: Iterable[tuple[str, str, Any]]) -> tuple[str, list[str], list[str]]:
-    point = Point(*center)
+@lru_cache(maxsize=4)
+def _us_state_records(boundaries_path: str) -> tuple[tuple[str, str, Any], ...]:
+    path = Path(boundaries_path)
+    if not path.is_file():
+        _download_vector_archive(path, US_STATE_BOUNDARIES_URL, "cb_2025_us_state_500k")
+    source = f"zip://{path}" if path.suffix.lower() == ".zip" else str(path)
+    try:
+        with fiona.open(source) as states:
+            return tuple(
+                (
+                    str(feature["properties"].get("NAME") or "State unavailable"),
+                    str(feature["properties"].get("STUSPS") or ""),
+                    shape(feature["geometry"]),
+                )
+                for feature in states
+                if feature.get("geometry")
+            )
+    except Exception as exc:
+        raise PrepareError(f"Cannot read US state boundaries from {path}: {exc}") from exc
+
+
+def _largest_overlap(bbox: list[float], records: Iterable[tuple[str, str, Any]]) -> tuple[str, str] | None:
+    footprint = box(*bbox)
+    largest: tuple[float, str, str] | None = None
     for name, code, geometry in records:
-        if geometry.covers(point):
-            codes = [code] if code and code != "-99" else []
-            return name, [name], codes
-    return "Offshore", [], []
+        if not geometry.intersects(footprint):
+            continue
+        area = geometry.intersection(footprint).area
+        if area > 0 and (largest is None or area > largest[0]):
+            largest = (area, name, code)
+    return (largest[1], largest[2]) if largest else None
 
 
-def _resolve_location(center: list[float], location: str | None, boundaries_path: Path) -> tuple[str, list[str], list[str], str]:
+def _resolve_location(
+    bbox: list[float],
+    location: str | None,
+    boundaries_path: Path,
+    us_state_boundaries: Path,
+) -> tuple[str, list[str], list[str], str, str | None, str | None]:
     if location:
-        return location, [], [], "manual"
-    label, countries, codes = _match_country(center, _country_records(str(boundaries_path.resolve())))
-    return label, countries, codes, "natural-earth-10m"
+        return location, [], [], "manual", None, None
+    country = _largest_overlap(bbox, _country_records(str(boundaries_path.resolve())))
+    if country is None:
+        return "Offshore", [], [], "natural-earth-10m", None, None
+    country_name, country_code = country
+    codes = [country_code] if country_code and country_code != "-99" else []
+    state_name = state_code = None
+    if country_code == "USA" or country_name == "United States of America":
+        state = _largest_overlap(bbox, _us_state_records(str(us_state_boundaries.resolve())))
+        if state:
+            state_name, state_code = state
+    label = f"{state_name}, {country_name}" if state_name else country_name
+    return label, [country_name], codes, "natural-earth-10m+census-2025" if state_name else "natural-earth-10m", state_name, state_code
 
 
 def _write_metadata(path: Path, metadata: dict[str, Any]) -> str:
@@ -183,6 +229,7 @@ def prepare_scene(
     *,
     location: str | None = None,
     country_boundaries: Path | None = None,
+    us_state_boundaries: Path | None = None,
     overwrite: bool = False,
 ) -> dict[str, Any]:
     """Copy the three publishable products and generate metadata for one scene."""
@@ -193,8 +240,11 @@ def prepare_scene(
     if missing:
         raise PrepareError(f"Scene {scene_id} is missing: {', '.join(missing)}")
     bbox, center = _spatial_metadata(source_scene / REQUIRED_SOURCES["Morph_final.tif"])
-    location_label, countries, country_codes, location_source = _resolve_location(
-        center, location, country_boundaries or _default_boundaries_path()
+    location_label, countries, country_codes, location_source, state, state_code = _resolve_location(
+        bbox,
+        location,
+        country_boundaries or _default_boundaries_path(),
+        us_state_boundaries or _default_us_state_boundaries_path(),
     )
 
     destination = output_date_dir.resolve() / scene_id
@@ -214,6 +264,8 @@ def prepare_scene(
         "countries": countries,
         "country_codes": country_codes,
         "location_source": location_source,
+        "state": state,
+        "state_code": state_code,
         "bbox": bbox,
         "center": center,
     }
@@ -251,6 +303,7 @@ def prepare_daily_results(
     newer_than_days: int | None = None,
     location: str | None = None,
     country_boundaries: Path | None = None,
+    us_state_boundaries: Path | None = None,
     overwrite: bool = False,
 ) -> list[dict[str, Any]]:
     """Prepare all S1 scene directories for selected dates (all dates by default)."""
@@ -272,6 +325,7 @@ def prepare_daily_results(
                 destination_date,
                 location=location,
                 country_boundaries=country_boundaries,
+                us_state_boundaries=us_state_boundaries,
                 overwrite=overwrite,
             ))
     return results
@@ -290,6 +344,12 @@ def main() -> int:
         default=Path(os.environ["RAPID_COUNTRY_BOUNDARIES"]) if os.getenv("RAPID_COUNTRY_BOUNDARIES") else None,
         help="Natural Earth country ZIP/vector file (downloaded to the user cache when omitted)",
     )
+    parser.add_argument(
+        "--us-state-boundaries",
+        type=Path,
+        default=Path(os.environ["RAPID_US_STATE_BOUNDARIES"]) if os.getenv("RAPID_US_STATE_BOUNDARIES") else None,
+        help="US Census state ZIP/vector file (downloaded to the user cache when needed)",
+    )
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
@@ -302,6 +362,7 @@ def main() -> int:
             newer_than_days=args.newer_than_days,
             location=args.location,
             country_boundaries=args.country_boundaries,
+            us_state_boundaries=args.us_state_boundaries,
             overwrite=args.overwrite,
         )
     except PrepareError as exc:

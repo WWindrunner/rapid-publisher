@@ -16,7 +16,7 @@ The defaults match `/shared/stormcenter/Shen/retrieval/RAPID/daily_results` and 
 bash hpc/run_daily.sh
 ```
 
-Country names are detected automatically from a cached Natural Earth boundary archive. On an internet-enabled login node, either allow the first preparation run to download it or pre-download it and set `RAPID_COUNTRY_BOUNDARIES` in `.rapid-r2.env`. `RAPID_LOCATION` is optional and, when set, overrides automatic detection for every scene.
+Country names are detected automatically from a cached Natural Earth boundary archive, and US scenes also receive a state from a cached Census boundary archive. On an internet-enabled login node, allow the first preparation run to download them or pre-download them and set `RAPID_COUNTRY_BOUNDARIES` and `RAPID_US_STATE_BOUNDARIES` in `.rapid-r2.env`. `RAPID_LOCATION` is optional and, when set, overrides automatic detection for every scene.
 
 Both stages are already batch operations: preparation scans every `S1*` scene in every selected date, and the publication loop uploads every prepared scene. R2 size and SHA-256 checks skip unchanged TIFF and metadata objects on subsequent cycles.
 

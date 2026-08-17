@@ -26,6 +26,12 @@ def main() -> int:
         default=Path(os.environ["RAPID_COUNTRY_BOUNDARIES"]) if os.getenv("RAPID_COUNTRY_BOUNDARIES") else None,
         help="Natural Earth country ZIP/vector file (downloaded to the user cache when omitted)",
     )
+    parser.add_argument(
+        "--us-state-boundaries",
+        type=Path,
+        default=Path(os.environ["RAPID_US_STATE_BOUNDARIES"]) if os.getenv("RAPID_US_STATE_BOUNDARIES") else None,
+        help="US Census state ZIP/vector file (downloaded to the user cache when needed)",
+    )
     parser.add_argument("--overwrite", action="store_true", help="replace prepared files and re-upload unchanged objects")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
@@ -39,6 +45,7 @@ def main() -> int:
             output_date_dir,
             location=args.location,
             country_boundaries=args.country_boundaries,
+            us_state_boundaries=args.us_state_boundaries,
             overwrite=args.overwrite,
         )
         result: dict[str, object] = {"prepared": prepared}

@@ -12,7 +12,9 @@ Morph/Morph_final.tif            -> Morph_final.tif
 
 It derives the satellite and acquisition time from the Sentinel-1 scene ID, reads WGS84 bounds and center from the GeoTIFF, detects countries covered by the image, and writes `metadata.json`. Unchanged copies are skipped by size and SHA-256.
 
-Country detection uses the image center point and the public-domain Natural Earth 1:10m Admin-0 archive, so each scene receives at most one country. The first automatic run downloads the approximately 4.7 MiB archive from `https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip` and caches it under `~/.cache/rapid-publisher/natural-earth/`; later runs are offline. To pre-download or centrally manage the file on HPC, set `RAPID_COUNTRY_BOUNDARIES` or pass `--country-boundaries PATH`. `--location` remains available as a manual override. Images whose center lies outside a country are labeled `Offshore`.
+Country detection intersects the image bounding box with the public-domain Natural Earth 1:10m Admin-0 polygons and selects the single country with the largest overlap. The first automatic run downloads the approximately 4.7 MiB archive from `https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip` and caches it under `~/.cache/rapid-publisher/natural-earth/`; later runs are offline. To pre-download or centrally manage the file on HPC, set `RAPID_COUNTRY_BOUNDARIES` or pass `--country-boundaries PATH`. `--location` remains available as a manual override. Images with no country overlap are labeled `Offshore`.
+
+When the selected country is the United States, the same largest-overlap rule adds one state name, for example `California, United States of America`. The official Census 2025 1:500,000 state archive is downloaded only when first needed and cached under `~/.cache/rapid-publisher/census/`. Set `RAPID_US_STATE_BOUNDARIES` or pass `--us-state-boundaries PATH` to use a pre-downloaded copy.
 
 Prepare one date:
 
