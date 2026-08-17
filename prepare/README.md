@@ -10,7 +10,9 @@ quicklook_map.png                -> quicklook_map.png
 Morph/Morph_final.tif            -> Morph_final.tif
 ```
 
-It derives the satellite and acquisition time from the Sentinel-1 scene ID, reads WGS84 bounds and center from the GeoTIFF, and writes `metadata.json`. Unchanged copies are skipped by size and SHA-256.
+It derives the satellite and acquisition time from the Sentinel-1 scene ID, reads WGS84 bounds and center from the GeoTIFF, detects countries covered by the image, and writes `metadata.json`. Unchanged copies are skipped by size and SHA-256.
+
+Country detection uses the image center point and the public-domain Natural Earth 1:10m Admin-0 archive, so each scene receives at most one country. The first automatic run downloads the approximately 4.7 MiB archive from `https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip` and caches it under `~/.cache/rapid-publisher/natural-earth/`; later runs are offline. To pre-download or centrally manage the file on HPC, set `RAPID_COUNTRY_BOUNDARIES` or pass `--country-boundaries PATH`. `--location` remains available as a manual override. Images whose center lies outside a country are labeled `Offshore`.
 
 Prepare one date:
 
@@ -19,8 +21,24 @@ python -m prepare.prepare_daily \
   /shared/stormcenter/Shen/retrieval/RAPID/daily_results \
   /shared/stormcenter/Shen/retrieval/RAPID/daily_results_upload \
   --date 2026-01-03 \
-  --location "Mississippi Basin" \
   --verbose
+```
+
+This command processes every `S1*` directory in the selected date, not only one scene. Repeat `--date` to select several dates, or omit it to scan all date folders. Use `--location "Mississippi Basin"` only when a manual label should replace automatic country detection.
+
+For a single-scene test, pass the original scene directory and the upload-copy root. The acquisition date is derived from the scene ID and its dated output directory is created automatically:
+
+```bash
+python -m prepare.prepare_one \
+  /shared/stormcenter/Shen/retrieval/RAPID/daily_results/2026-08-04/S1D_IW_GRDH_1SDV_20260804T104329_20260804T104354_003975_007374 \
+  /shared/stormcenter/Shen/retrieval/RAPID/daily_results_upload \
+  --verbose
+```
+
+Add `--publish` to prepare and immediately upload only that scene. R2 credentials must already be loaded from the environment:
+
+```bash
+python -m prepare.prepare_one SOURCE_SCENE OUTPUT_ROOT --publish --verbose
 ```
 
 For scheduled operation, scan only the retained window so deleted historical upload copies are not recreated:

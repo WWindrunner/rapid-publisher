@@ -64,11 +64,13 @@ python -m cleanup.cleanup /scratch/$USER/rapid-results --older-than-days 60
 python -m cleanup.cleanup /scratch/$USER/rapid-results --older-than-days 60 --execute
 ```
 
+For a one-scene end-to-end test, use `python -m prepare.prepare_one SOURCE_SCENE OUTPUT_ROOT --publish --verbose`.
+
 The first cleanup command is a dry-run. See `hpc/README.md` before scheduling `hpc/run_daily.sh`.
 
 ## Catalog contract
 
-The public document contains `schema_version`, `generated_at`, `scene_count`, and a `scenes` array. Each scene has identifiers, timestamps, location, `[west, south, east, north]` bounds, `[longitude, latitude]` center, four public URLs, and TIFF size in MiB. Results are sorted newest first.
+The public document contains `schema_version`, `generated_at`, `scene_count`, and a `scenes` array. Each scene has identifiers, timestamps, an automatically detected country location, `[west, south, east, north]` bounds, `[longitude, latitude]` center, public URLs, and TIFF size in MiB. Results are sorted newest first.
 
 ## Tests
 

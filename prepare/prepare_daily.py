@@ -9,12 +9,19 @@ import logging
 import os
 import re
 import shutil
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
+import fiona
 import rasterio
 from rasterio.warp import transform_bounds
+from shapely.geometry import Point, shape
 
 LOG = logging.getLogger("rapid.prepare")
 DATE_RE = re.compile(r"^20\d{2}-[01]\d-[0-3]\d$")
@@ -24,6 +31,8 @@ REQUIRED_SOURCES = {
     "quicklook.png": Path("quicklook.png"),
     "quicklook_map.png": Path("quicklook_map.png"),
 }
+COUNTRY_BOUNDARIES_URL = "https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip"
+COUNTRY_BOUNDARIES_FILENAME = "ne_10m_admin_0_countries.zip"
 
 
 class PrepareError(RuntimeError):
@@ -82,6 +91,77 @@ def _spatial_metadata(tif_path: Path) -> tuple[list[float], list[float]]:
     return bbox, center
 
 
+def _default_boundaries_path() -> Path:
+    cache_root = Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return cache_root / "rapid-publisher" / "natural-earth" / COUNTRY_BOUNDARIES_FILENAME
+
+
+def _download_country_boundaries(destination: Path, url: str = COUNTRY_BOUNDARIES_URL) -> None:
+    """Download the small Natural Earth archive once and atomically cache it."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response, tempfile.NamedTemporaryFile(
+            dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp", delete=False
+        ) as stream:
+            shutil.copyfileobj(response, stream)
+            temporary = Path(stream.name)
+        if not zipfile.is_zipfile(temporary):
+            raise PrepareError(f"Downloaded country boundaries are not a valid ZIP archive: {url}")
+        with zipfile.ZipFile(temporary) as archive:
+            names = set(archive.namelist())
+            required = {"ne_10m_admin_0_countries.shp", "ne_10m_admin_0_countries.dbf", "ne_10m_admin_0_countries.shx"}
+            if not required.issubset(names):
+                raise PrepareError(f"Downloaded country boundaries are incomplete: {url}")
+        os.replace(temporary, destination)
+        temporary = None
+        LOG.info("CACHED country boundaries at %s", destination)
+    except PrepareError:
+        raise
+    except (OSError, urllib.error.URLError, zipfile.BadZipFile) as exc:
+        raise PrepareError(f"Cannot download country boundaries from {url}: {exc}") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+@lru_cache(maxsize=4)
+def _country_records(boundaries_path: str) -> tuple[tuple[str, str, Any], ...]:
+    path = Path(boundaries_path)
+    if not path.is_file():
+        _download_country_boundaries(path)
+    source = f"zip://{path}" if path.suffix.lower() == ".zip" else str(path)
+    try:
+        with fiona.open(source) as countries:
+            return tuple(
+                (
+                    str(feature["properties"].get("ADMIN") or feature["properties"].get("NAME") or "Location unavailable"),
+                    str(feature["properties"].get("ADM0_A3") or ""),
+                    shape(feature["geometry"]),
+                )
+                for feature in countries
+                if feature.get("geometry")
+            )
+    except Exception as exc:
+        raise PrepareError(f"Cannot read country boundaries from {path}: {exc}") from exc
+
+
+def _match_country(center: list[float], records: Iterable[tuple[str, str, Any]]) -> tuple[str, list[str], list[str]]:
+    point = Point(*center)
+    for name, code, geometry in records:
+        if geometry.covers(point):
+            codes = [code] if code and code != "-99" else []
+            return name, [name], codes
+    return "Offshore", [], []
+
+
+def _resolve_location(center: list[float], location: str | None, boundaries_path: Path) -> tuple[str, list[str], list[str], str]:
+    if location:
+        return location, [], [], "manual"
+    label, countries, codes = _match_country(center, _country_records(str(boundaries_path.resolve())))
+    return label, countries, codes, "natural-earth-10m"
+
+
 def _write_metadata(path: Path, metadata: dict[str, Any]) -> str:
     content = json.dumps(metadata, indent=2, ensure_ascii=False) + "\n"
     if path.is_file() and path.read_text(encoding="utf-8") == content:
@@ -97,7 +177,14 @@ def _write_metadata(path: Path, metadata: dict[str, Any]) -> str:
     return "written"
 
 
-def prepare_scene(source_scene: Path, output_date_dir: Path, *, location: str = "Unknown", overwrite: bool = False) -> dict[str, Any]:
+def prepare_scene(
+    source_scene: Path,
+    output_date_dir: Path,
+    *,
+    location: str | None = None,
+    country_boundaries: Path | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
     """Copy the three publishable products and generate metadata for one scene."""
     source_scene = source_scene.resolve()
     scene_id = source_scene.name
@@ -106,6 +193,9 @@ def prepare_scene(source_scene: Path, output_date_dir: Path, *, location: str = 
     if missing:
         raise PrepareError(f"Scene {scene_id} is missing: {', '.join(missing)}")
     bbox, center = _spatial_metadata(source_scene / REQUIRED_SOURCES["Morph_final.tif"])
+    location_label, countries, country_codes, location_source = _resolve_location(
+        center, location, country_boundaries or _default_boundaries_path()
+    )
 
     destination = output_date_dir.resolve() / scene_id
     destination.mkdir(parents=True, exist_ok=True)
@@ -120,7 +210,10 @@ def prepare_scene(source_scene: Path, output_date_dir: Path, *, location: str = 
         "satellite": satellite,
         "acquisition_time": acquired.isoformat().replace("+00:00", "Z"),
         "processed_time": processed.isoformat().replace("+00:00", "Z"),
-        "location": location,
+        "location": location_label,
+        "countries": countries,
+        "country_codes": country_codes,
+        "location_source": location_source,
         "bbox": bbox,
         "center": center,
     }
@@ -156,7 +249,8 @@ def prepare_daily_results(
     *,
     dates: list[str] | None = None,
     newer_than_days: int | None = None,
-    location: str = "Unknown",
+    location: str | None = None,
+    country_boundaries: Path | None = None,
     overwrite: bool = False,
 ) -> list[dict[str, Any]]:
     """Prepare all S1 scene directories for selected dates (all dates by default)."""
@@ -173,7 +267,13 @@ def prepare_daily_results(
         scenes = sorted(path for path in date_dir.iterdir() if path.is_dir() and path.name.startswith("S1"))
         LOG.info("DATE %s: %d scene(s)", date_dir.name, len(scenes))
         for scene in scenes:
-            results.append(prepare_scene(scene, destination_date, location=location, overwrite=overwrite))
+            results.append(prepare_scene(
+                scene,
+                destination_date,
+                location=location,
+                country_boundaries=country_boundaries,
+                overwrite=overwrite,
+            ))
     return results
 
 
@@ -183,7 +283,13 @@ def main() -> int:
     parser.add_argument("output_root", type=Path, help="daily_results_upload destination")
     parser.add_argument("--date", action="append", dest="dates", help="prepare one YYYY-MM-DD date; repeat as needed")
     parser.add_argument("--newer-than-days", type=int, help="when scanning all dates, ignore folders older than N days")
-    parser.add_argument("--location", default=os.getenv("RAPID_LOCATION", "Unknown"))
+    parser.add_argument("--location", default=os.getenv("RAPID_LOCATION"), help="manually override automatic country detection")
+    parser.add_argument(
+        "--country-boundaries",
+        type=Path,
+        default=Path(os.environ["RAPID_COUNTRY_BOUNDARIES"]) if os.getenv("RAPID_COUNTRY_BOUNDARIES") else None,
+        help="Natural Earth country ZIP/vector file (downloaded to the user cache when omitted)",
+    )
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
@@ -195,6 +301,7 @@ def main() -> int:
             dates=args.dates,
             newer_than_days=args.newer_than_days,
             location=args.location,
+            country_boundaries=args.country_boundaries,
             overwrite=args.overwrite,
         )
     except PrepareError as exc:

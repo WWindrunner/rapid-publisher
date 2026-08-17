@@ -6,8 +6,9 @@ from pathlib import Path
 import numpy as np
 import rasterio
 from rasterio.transform import from_origin
+from shapely.geometry import box
 
-from prepare.prepare_daily import PrepareError, prepare_daily_results
+from prepare.prepare_daily import PrepareError, _match_country, prepare_daily_results
 
 
 class PrepareTests(unittest.TestCase):
@@ -61,6 +62,19 @@ class PrepareTests(unittest.TestCase):
             with self.assertRaises(PrepareError):
                 prepare_daily_results(source, output)
             self.assertFalse((output / "2026-01-03" / scene.name).exists())
+
+    def test_country_matching_uses_center_point_and_returns_one_country(self):
+        records = (
+            ("Country A", "AAA", box(0, 0, 6, 10)),
+            ("Country B", "BBB", box(6, 0, 10, 10)),
+        )
+        label, countries, codes = _match_country([8, 5], records)
+        self.assertEqual(label, "Country B")
+        self.assertEqual(countries, ["Country B"])
+        self.assertEqual(codes, ["BBB"])
+
+    def test_country_matching_labels_no_land_as_offshore(self):
+        self.assertEqual(_match_country([0.5, 0.5], []), ("Offshore", [], []))
 
 
 if __name__ == "__main__":
