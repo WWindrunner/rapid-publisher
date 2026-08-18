@@ -23,8 +23,10 @@ class CatalogTests(unittest.TestCase):
                 "bbox": [-1, -2, 3, 4],
                 "center": [1, 1],
             }
+            result_filename = f"{metadata['scene_id']}_result.tif"
+            metadata["result_filename"] = result_filename
             (scene / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
-            (scene / "Morph_final.tif").write_bytes(b"x" * 1024)
+            (scene / result_filename).write_bytes(b"x" * 1024)
             records = list(scan_local(root, "https://public.example"))
             output = root / "catalog.json"
             result = generate_catalog(records, output)

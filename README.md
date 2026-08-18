@@ -20,7 +20,7 @@ rapid-v2-results/
 `-- scenes/
     `-- 202608/
         `-- <scene_id>/
-            |-- Morph_final.tif
+            |-- <SAR scene ID>_result.tif
             |-- quicklook.png
             |-- quicklook_map.png
             `-- metadata.json

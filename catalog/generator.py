@@ -21,7 +21,14 @@ def _url(base: str, key: str) -> str:
     return f"{base.rstrip('/')}/{quote(key, safe='/')}"
 
 
-def _record(metadata: dict[str, Any], scene_id: str, urls: dict[str, str], size: int) -> dict[str, Any]:
+def _result_filename(metadata: dict[str, Any], scene_id: str) -> str:
+    filename = str(metadata.get("result_filename") or f"{scene_id}_result.tif")
+    if filename != f"{scene_id}_result.tif":
+        raise ValueError(f"Scene {scene_id} has an invalid result_filename")
+    return filename
+
+
+def _record(metadata: dict[str, Any], scene_id: str, result_filename: str, urls: dict[str, str], size: int) -> dict[str, Any]:
     required = ("satellite", "acquisition_time", "processed_time", "location", "bbox", "center")
     missing = [key for key in required if key not in metadata]
     if missing:
@@ -36,7 +43,8 @@ def _record(metadata: dict[str, Any], scene_id: str, urls: dict[str, str], size:
         "location": metadata["location"],
         "bbox": metadata["bbox"],
         "center": metadata["center"],
-        "result_url": urls["Morph_final.tif"],
+        "result_filename": result_filename,
+        "result_url": urls[result_filename],
         "metadata_url": urls["metadata.json"],
         "file_size_mb": round(size / (1024 * 1024), 3),
     }
@@ -47,14 +55,15 @@ def scan_local(root: Path, public_base_url: str, prefix: str = "scenes") -> Iter
         scene = metadata_path.parent
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         scene_id = str(metadata.get("scene_id") or scene.name)
+        result_filename = _result_filename(metadata, scene_id)
         acquisition = datetime.fromisoformat(str(metadata["acquisition_time"]).replace("Z", "+00:00"))
         key_root = f"{prefix.strip('/')}/{acquisition:%Y%m}/{scene_id}"
-        names = ("Morph_final.tif", "metadata.json")
+        names = (result_filename, "metadata.json")
         missing = [name for name in names if not (scene / name).is_file()]
         if missing:
             raise ValueError(f"Scene {scene_id} missing files: {', '.join(missing)}")
         urls = {name: _url(public_base_url, f"{key_root}/{name}") for name in names}
-        yield _record(metadata, scene_id, urls, (scene / "Morph_final.tif").stat().st_size)
+        yield _record(metadata, scene_id, result_filename, urls, (scene / result_filename).stat().st_size)
 
 
 def scan_r2(client: Any, bucket: str, public_base_url: str, prefix: str = "scenes") -> Iterable[dict[str, Any]]:
@@ -67,12 +76,13 @@ def scan_r2(client: Any, bucket: str, public_base_url: str, prefix: str = "scene
         root = key.rsplit("/", 1)[0]
         metadata = json.loads(client.get_object(Bucket=bucket, Key=key)["Body"].read())
         scene_id = str(metadata.get("scene_id") or root.rsplit("/", 1)[-1])
-        names = ("Morph_final.tif", "metadata.json")
+        result_filename = _result_filename(metadata, scene_id)
+        names = (result_filename, "metadata.json")
         missing = [name for name in names if f"{root}/{name}" not in objects]
         if missing:
             raise ValueError(f"Scene {scene_id} missing R2 objects: {', '.join(missing)}")
         urls = {name: _url(public_base_url, f"{root}/{name}") for name in names}
-        yield _record(metadata, scene_id, urls, objects[f"{root}/Morph_final.tif"]["Size"])
+        yield _record(metadata, scene_id, result_filename, urls, objects[f"{root}/{result_filename}"]["Size"])
 
 
 def generate_catalog(records: Iterable[dict[str, Any]], output: Path) -> dict[str, Any]:

@@ -7,7 +7,7 @@ For each scene it copies only:
 ```text
 quicklook.png                    -> quicklook.png
 quicklook_map.png                -> quicklook_map.png
-Morph/Morph_final.tif            -> Morph_final.tif
+Morph/Morph_final.tif            -> <SAR scene ID>_result.tif
 ```
 
 It derives the satellite and acquisition time from the Sentinel-1 scene ID, reads WGS84 bounds and center from the GeoTIFF, detects countries covered by the image, and writes `metadata.json`. Unchanged copies are skipped by size and SHA-256.

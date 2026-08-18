@@ -43,12 +43,13 @@ class PrepareTests(unittest.TestCase):
             self.assertEqual(len(first), 1)
             self.assertEqual(
                 sorted(path.name for path in destination.iterdir()),
-                ["Morph_final.tif", "metadata.json", "quicklook.png", "quicklook_map.png"],
+                [f"{scene.name}_result.tif", "metadata.json", "quicklook.png", "quicklook_map.png"],
             )
             metadata = json.loads((destination / "metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["satellite"], "Sentinel-1C")
             self.assertEqual(metadata["acquisition_time"], "2026-01-03T01:58:40Z")
             self.assertEqual(metadata["location"], "Test Basin")
+            self.assertEqual(metadata["result_filename"], f"{scene.name}_result.tif")
             self.assertEqual(metadata["bbox"], [-95.0, 39.8, -94.7, 40.0])
             second = prepare_daily_results(source, output, location="Test Basin")
             self.assertTrue(all(action == "skipped" for action in second[0]["actions"].values()))

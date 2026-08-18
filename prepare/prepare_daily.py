@@ -26,8 +26,8 @@ from shapely.geometry import box, shape
 LOG = logging.getLogger("rapid.prepare")
 DATE_RE = re.compile(r"^20\d{2}-[01]\d-[0-3]\d$")
 SCENE_RE = re.compile(r"^(S1[A-Z])_.*?_(20\d{6}T\d{6})_(20\d{6}T\d{6})_")
+RESULT_SOURCE = Path("Morph") / "Morph_final.tif"
 REQUIRED_SOURCES = {
-    "Morph_final.tif": Path("Morph") / "Morph_final.tif",
     "quicklook.png": Path("quicklook.png"),
     "quicklook_map.png": Path("quicklook_map.png"),
 }
@@ -236,10 +236,11 @@ def prepare_scene(
     source_scene = source_scene.resolve()
     scene_id = source_scene.name
     satellite, acquired = _scene_details(scene_id)
-    missing = [str(relative) for relative in REQUIRED_SOURCES.values() if not (source_scene / relative).is_file()]
+    required_sources = (RESULT_SOURCE, *REQUIRED_SOURCES.values())
+    missing = [str(relative) for relative in required_sources if not (source_scene / relative).is_file()]
     if missing:
         raise PrepareError(f"Scene {scene_id} is missing: {', '.join(missing)}")
-    bbox, center = _spatial_metadata(source_scene / REQUIRED_SOURCES["Morph_final.tif"])
+    bbox, center = _spatial_metadata(source_scene / RESULT_SOURCE)
     location_label, countries, country_codes, location_source, state, state_code = _resolve_location(
         bbox,
         location,
@@ -249,14 +250,17 @@ def prepare_scene(
 
     destination = output_date_dir.resolve() / scene_id
     destination.mkdir(parents=True, exist_ok=True)
+    result_filename = f"{scene_id}_result.tif"
     actions = {
         name: _copy_atomic(source_scene / relative, destination / name, overwrite)
         for name, relative in REQUIRED_SOURCES.items()
     }
-    source_files = [source_scene / relative for relative in REQUIRED_SOURCES.values()]
+    actions[result_filename] = _copy_atomic(source_scene / RESULT_SOURCE, destination / result_filename, overwrite)
+    source_files = [source_scene / relative for relative in required_sources]
     processed = datetime.fromtimestamp(max(path.stat().st_mtime for path in source_files), timezone.utc)
     metadata = {
         "scene_id": scene_id,
+        "result_filename": result_filename,
         "satellite": satellite,
         "acquisition_time": acquired.isoformat().replace("+00:00", "Z"),
         "processed_time": processed.isoformat().replace("+00:00", "Z"),

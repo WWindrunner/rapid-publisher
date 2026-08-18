@@ -29,8 +29,10 @@ class PublisherTests(unittest.TestCase):
         scene = root / "scene-one"
         scene.mkdir()
         metadata = {"scene_id": "scene-one", "acquisition_time": "2026-08-04T12:00:00Z"}
+        result_filename = f"{scene.name}_result.tif"
+        metadata["result_filename"] = result_filename
         (scene / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
-        for name in ("Morph_final.tif", "quicklook.png", "quicklook_map.png"):
+        for name in (result_filename, "quicklook.png", "quicklook_map.png"):
             (scene / name).write_bytes(name.encode())
         return scene
 
@@ -44,7 +46,7 @@ class PublisherTests(unittest.TestCase):
             self.assertEqual(client.upload_count, 2)
             self.assertEqual(
                 {key.rsplit("/", 1)[-1] for _, key in client.objects},
-                {"Morph_final.tif", "metadata.json"},
+                {f"{scene.name}_result.tif", "metadata.json"},
             )
             second = publish_scene(scene, config, client=client)
             self.assertEqual(client.upload_count, 2)
