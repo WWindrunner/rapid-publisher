@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import shutil
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 LOG = logging.getLogger("rapid.cleanup")
 RECEIPT = ".rapid-upload.json"
@@ -68,16 +70,104 @@ def cleanup(root: Path, *, older_than_days: int | None = None, dry_run: bool = T
     return candidates
 
 
+def _r2_scene_time(client: Any, bucket: str, item: dict[str, Any]) -> datetime:
+    try:
+        body = client.get_object(Bucket=bucket, Key=item["Key"])["Body"].read()
+        metadata = json.loads(body)
+        acquired = datetime.fromisoformat(str(metadata["acquisition_time"]).replace("Z", "+00:00"))
+        return acquired.replace(tzinfo=timezone.utc) if acquired.tzinfo is None else acquired.astimezone(timezone.utc)
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
+        modified = item.get("LastModified")
+        if not isinstance(modified, datetime):
+            raise ValueError(f"R2 object has neither a valid acquisition time nor LastModified: {item.get('Key')}")
+        return modified.replace(tzinfo=timezone.utc) if modified.tzinfo is None else modified.astimezone(timezone.utc)
+
+
+def find_r2_candidates(
+    client: Any,
+    bucket: str,
+    prefix: str = "scenes",
+    older_than_days: int | None = None,
+) -> list[str]:
+    """Return complete R2 scene prefixes eligible for expiration."""
+    prefix = prefix.strip("/")
+    if not prefix:
+        raise ValueError("R2 cleanup prefix must not be empty")
+    cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days) if older_than_days is not None else None
+    candidates: list[str] = []
+    paginator = client.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket, Prefix=f"{prefix}/"):
+        for item in page.get("Contents", []):
+            key = str(item["Key"])
+            if not key.endswith("/metadata.json"):
+                continue
+            scene_prefix = key.rsplit("/", 1)[0]
+            if "archive" in (part.lower() for part in PurePosixPath(scene_prefix).parts):
+                continue
+            if cutoff is not None and _r2_scene_time(client, bucket, item) >= cutoff:
+                continue
+            candidates.append(scene_prefix)
+    return sorted(set(candidates))
+
+
+def cleanup_r2(
+    client: Any,
+    bucket: str,
+    *,
+    prefix: str = "scenes",
+    older_than_days: int | None = None,
+    dry_run: bool = True,
+) -> list[str]:
+    """Delete every object under expired R2 scene prefixes; dry-run by default."""
+    candidates = find_r2_candidates(client, bucket, prefix, older_than_days)
+    for scene_prefix in candidates:
+        LOG.info("%s s3://%s/%s/", "WOULD DELETE" if dry_run else "DELETE", bucket, scene_prefix)
+    if dry_run:
+        return candidates
+    paginator = client.get_paginator("list_objects_v2")
+    for scene_prefix in candidates:
+        keys: list[dict[str, str]] = []
+        for page in paginator.paginate(Bucket=bucket, Prefix=f"{scene_prefix}/"):
+            keys.extend({"Key": str(item["Key"])} for item in page.get("Contents", []))
+        for start in range(0, len(keys), 1000):
+            response = client.delete_objects(Bucket=bucket, Delete={"Objects": keys[start:start + 1000], "Quiet": True})
+            if response.get("Errors"):
+                raise RuntimeError(f"R2 deletion failed for {scene_prefix}: {response['Errors']}")
+    return candidates
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Safely clean successfully uploaded RAPID scenes")
-    parser.add_argument("root", type=Path)
-    parser.add_argument("--older-than-days", type=int, help="only remove verified scenes older than N days")
+    parser = argparse.ArgumentParser(description="Safely clean local or R2 RAPID scenes")
+    parser.add_argument("root", type=Path, nargs="?", help="local prepared-results root (omit with --r2)")
+    parser.add_argument("--r2", action="store_true", help="clean expired scenes from Cloudflare R2")
+    parser.add_argument("--bucket", default=os.getenv("R2_BUCKET"), help="R2 bucket (default: R2_BUCKET)")
+    parser.add_argument("--endpoint-url", default=os.getenv("R2_ENDPOINT_URL"), help="R2 endpoint (default: R2_ENDPOINT_URL)")
+    parser.add_argument("--prefix", default=os.getenv("R2_PREFIX", "scenes"), help="R2 scene prefix")
+    parser.add_argument("--older-than-days", type=int, help="only remove scenes older than N days")
     parser.add_argument("--execute", action="store_true", help="perform deletion (default is dry-run)")
     args = parser.parse_args()
     if args.older_than_days is not None and args.older_than_days < 0:
         parser.error("--older-than-days must be non-negative")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    deleted = cleanup(args.root, older_than_days=args.older_than_days, dry_run=not args.execute)
+    if args.r2:
+        if args.root is not None:
+            parser.error("root cannot be used with --r2")
+        if not args.bucket or not args.endpoint_url:
+            parser.error("--bucket/R2_BUCKET and --endpoint-url/R2_ENDPOINT_URL are required with --r2")
+        import boto3
+
+        client = boto3.client("s3", endpoint_url=args.endpoint_url, region_name=os.getenv("AWS_DEFAULT_REGION", "auto"))
+        deleted = cleanup_r2(
+            client,
+            args.bucket,
+            prefix=args.prefix,
+            older_than_days=args.older_than_days,
+            dry_run=not args.execute,
+        )
+    else:
+        if args.root is None:
+            parser.error("root is required unless --r2 is used")
+        deleted = cleanup(args.root, older_than_days=args.older_than_days, dry_run=not args.execute)
     LOG.info("%s %d scene(s)", "Matched" if not args.execute else "Deleted", len(deleted))
     return 0
 

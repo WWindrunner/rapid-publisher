@@ -7,7 +7,7 @@ Independent Python and Linux HPC pipeline for publishing RAPID flood results to 
 - `publisher/`: uploads and verifies only a scene's TIFF and metadata; unchanged objects are skipped by size and SHA-256. Prepared quicklooks remain local.
 - `prepare/`: copies only final TIFF/preview products from dated processing outputs and generates spatial metadata.
 - `catalog/`: scans local scenes or R2, generates `catalog.json`, uploads it to R2, and verifies it.
-- `cleanup/`: removes only locally verified scenes, supports dry-run and age limits, and always protects `archive/`.
+- `cleanup/`: removes locally verified scenes or expired R2 scenes, supports dry-run and age limits, and always protects `archive/`.
 - `hpc/`: fail-safe daily runner plus a Slurm template.
 - `examples/`: metadata contract example.
 - `tests/`: unit tests with a simulated S3 service.

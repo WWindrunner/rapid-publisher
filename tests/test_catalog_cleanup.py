@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from catalog.generator import generate_catalog, scan_local, upload_catalog
-from cleanup.cleanup import cleanup, find_candidates
+from cleanup.cleanup import cleanup, cleanup_r2, find_candidates, find_r2_candidates
 
 
 class CatalogTests(unittest.TestCase):
@@ -87,6 +87,59 @@ class CleanupTests(unittest.TestCase):
             recent_scene = self._scene(root, "recent", acquisition_time=recent)
             self.assertEqual(find_candidates(root, older_than_days=60), [old_scene])
             self.assertTrue(recent_scene.exists())
+
+    def test_r2_cleanup_is_dry_run_and_deletes_complete_expired_scene(self):
+        class Body:
+            def __init__(self, value):
+                self.value = value
+
+            def read(self):
+                return self.value
+
+        class Paginator:
+            def __init__(self, client):
+                self.client = client
+
+            def paginate(self, Bucket, Prefix):
+                contents = [
+                    {"Key": key, "LastModified": modified}
+                    for key, (body, modified) in self.client.objects.items()
+                    if key.startswith(Prefix)
+                ]
+                return [{"Contents": contents}]
+
+        class FakeClient:
+            def __init__(self):
+                old = datetime.now(timezone.utc) - timedelta(days=61)
+                recent = datetime.now(timezone.utc) - timedelta(days=2)
+                self.objects = {
+                    "scenes/202606/old/metadata.json": (json.dumps({"acquisition_time": old.isoformat()}).encode(), old),
+                    "scenes/202606/old/old_result.tif": (b"old", old),
+                    "scenes/202608/recent/metadata.json": (json.dumps({"acquisition_time": recent.isoformat()}).encode(), recent),
+                    "scenes/202608/recent/recent_result.tif": (b"recent", recent),
+                }
+
+            def get_paginator(self, name):
+                self.assert_name = name
+                return Paginator(self)
+
+            def get_object(self, Bucket, Key):
+                return {"Body": Body(self.objects[Key][0])}
+
+            def delete_objects(self, Bucket, Delete):
+                for item in Delete["Objects"]:
+                    self.objects.pop(item["Key"])
+                return {}
+
+        client = FakeClient()
+        expected = ["scenes/202606/old"]
+        self.assertEqual(find_r2_candidates(client, "bucket", older_than_days=60), expected)
+        self.assertEqual(cleanup_r2(client, "bucket", older_than_days=60), expected)
+        self.assertIn("scenes/202606/old/metadata.json", client.objects)
+        cleanup_r2(client, "bucket", older_than_days=60, dry_run=False)
+        self.assertNotIn("scenes/202606/old/metadata.json", client.objects)
+        self.assertNotIn("scenes/202606/old/old_result.tif", client.objects)
+        self.assertIn("scenes/202608/recent/metadata.json", client.objects)
 
 
 if __name__ == "__main__":
