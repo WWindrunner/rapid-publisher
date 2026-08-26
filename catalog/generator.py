@@ -21,9 +21,11 @@ def _url(base: str, key: str) -> str:
     return f"{base.rstrip('/')}/{quote(key, safe='/')}"
 
 
-def _result_filename(metadata: dict[str, Any], scene_id: str) -> str:
-    filename = str(metadata.get("result_filename") or f"{scene_id}_result.tif")
-    if filename != f"{scene_id}_result.tif":
+def _result_filename(metadata: dict[str, Any], scene_id: str, available: set[str]) -> str:
+    configured = metadata.get("result_filename")
+    candidates = [str(configured)] if configured else [f"{scene_id}_result.tif", "Morph_final.tif"]
+    filename = next((name for name in candidates if name in available), candidates[0])
+    if filename not in {f"{scene_id}_results.zip", f"{scene_id}_result.tif", "Morph_final.tif"}:
         raise ValueError(f"Scene {scene_id} has an invalid result_filename")
     return filename
 
@@ -55,7 +57,8 @@ def scan_local(root: Path, public_base_url: str, prefix: str = "scenes") -> Iter
         scene = metadata_path.parent
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         scene_id = str(metadata.get("scene_id") or scene.name)
-        result_filename = _result_filename(metadata, scene_id)
+        available = {path.name for path in scene.iterdir() if path.is_file()}
+        result_filename = _result_filename(metadata, scene_id, available)
         acquisition = datetime.fromisoformat(str(metadata["acquisition_time"]).replace("Z", "+00:00"))
         key_root = f"{prefix.strip('/')}/{acquisition:%Y%m}/{scene_id}"
         names = (result_filename, "metadata.json")
@@ -76,7 +79,8 @@ def scan_r2(client: Any, bucket: str, public_base_url: str, prefix: str = "scene
         root = key.rsplit("/", 1)[0]
         metadata = json.loads(client.get_object(Bucket=bucket, Key=key)["Body"].read())
         scene_id = str(metadata.get("scene_id") or root.rsplit("/", 1)[-1])
-        result_filename = _result_filename(metadata, scene_id)
+        available = {object_key.rsplit("/", 1)[-1] for object_key in objects if object_key.startswith(root + "/")}
+        result_filename = _result_filename(metadata, scene_id, available)
         names = (result_filename, "metadata.json")
         missing = [name for name in names if f"{root}/{name}" not in objects]
         if missing:

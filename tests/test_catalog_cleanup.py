@@ -23,7 +23,7 @@ class CatalogTests(unittest.TestCase):
                 "bbox": [-1, -2, 3, 4],
                 "center": [1, 1],
             }
-            result_filename = f"{metadata['scene_id']}_result.tif"
+            result_filename = f"{metadata['scene_id']}_results.zip"
             metadata["result_filename"] = result_filename
             (scene / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
             (scene / result_filename).write_bytes(b"x" * 1024)
@@ -35,6 +35,20 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(records[0]["file_size_mb"], 0.001)
             self.assertNotIn("quicklook_url", records[0])
             self.assertNotIn("quicklook_map_url", records[0])
+
+    def test_local_catalog_supports_legacy_morph_final(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scene = Path(tmp) / "legacy"
+            scene.mkdir()
+            metadata = {
+                "scene_id": "legacy", "satellite": "Sentinel-1A",
+                "acquisition_time": "2026-01-01T00:00:00Z", "processed_time": "2026-01-01T01:00:00Z",
+                "location": "Test", "bbox": [0, 0, 1, 1], "center": [0.5, 0.5],
+            }
+            (scene / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+            (scene / "Morph_final.tif").write_bytes(b"legacy")
+            record = list(scan_local(Path(tmp), "https://public.example"))[0]
+            self.assertEqual(record["result_filename"], "Morph_final.tif")
 
     def test_catalog_upload_is_verified(self):
         class FakeClient:

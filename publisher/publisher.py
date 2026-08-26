@@ -119,9 +119,15 @@ def publish_scene(
     metadata = _metadata(scene_dir)
     scene_id = str(metadata.get("scene_id") or scene_dir.name)
     _validate_scene_id(scene_id)
-    result_filename = str(metadata.get("result_filename") or f"{scene_id}_result.tif")
-    if result_filename != f"{scene_id}_result.tif":
-        raise PublishError("metadata result_filename must match <scene_id>_result.tif")
+    configured_result = metadata.get("result_filename")
+    if configured_result:
+        result_filename = str(configured_result)
+    elif (scene_dir / f"{scene_id}_result.tif").is_file():
+        result_filename = f"{scene_id}_result.tif"
+    else:
+        result_filename = "Morph_final.tif"
+    if result_filename not in {f"{scene_id}_result.tif", f"{scene_id}_results.zip", "Morph_final.tif"}:
+        raise PublishError("metadata result_filename is not a supported scene result name")
     publish_files = (result_filename, "metadata.json")
     missing_files = [name for name in publish_files if not (scene_dir / name).is_file()]
     if missing_files:
@@ -130,7 +136,7 @@ def publish_scene(
     root_key = "/".join(part for part in (config.prefix.strip("/"), month, scene_id) if part)
     client = client or boto3.client("s3", endpoint_url=config.endpoint_url, region_name=config.region)
     # The preparation directory intentionally retains quicklooks for inspection,
-    # but the website only needs metadata and the downloadable TIFF in R2.
+    # but the website only needs metadata and the primary downloadable result in R2.
     files = [scene_dir / name for name in publish_files]
 
     uploaded: list[dict[str, Any]] = []

@@ -7,10 +7,16 @@ For each scene it copies only:
 ```text
 quicklook.png                    -> quicklook.png
 quicklook_map.png                -> quicklook_map.png
-Morph/Morph_final.tif            -> <SAR scene ID>_result.tif
+Morph/Morph_final.tif            -> <SAR scene ID>_results.zip/<SAR scene ID>_result.tif
+masks/<SAR scene ID>_ice.tif     -> <SAR scene ID>_results.zip/masks/
+masks/<SAR scene ID>_cloud.tif   -> <SAR scene ID>_results.zip/masks/
+masks/<SAR scene ID>_LIA.tif     -> <SAR scene ID>_results.zip/masks/
+masks/<SAR scene ID>_desert.tif  -> <SAR scene ID>_results.zip/masks/
+generated metadata.json          -> <SAR scene ID>_results.zip/metadata.json
+generic result legend            -> <SAR scene ID>_results.zip/README.txt
 ```
 
-It derives the satellite and acquisition time from the Sentinel-1 scene ID, reads WGS84 bounds and center from the GeoTIFF, detects countries covered by the image, and writes `metadata.json`. Unchanged copies are skipped by size and SHA-256.
+It derives the satellite and acquisition time from the Sentinel-1 scene ID, reads WGS84 bounds and center from the GeoTIFF, detects countries covered by the image, and writes `metadata.json`. The ZIP uses stored entries because the GeoTIFFs are already compact. Unchanged files are skipped by size and SHA-256.
 
 Country detection intersects the image bounding box with the public-domain Natural Earth 1:10m Admin-0 polygons and selects the single country with the largest overlap. The first automatic run downloads the approximately 4.7 MiB archive from `https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip` and caches it under `~/.cache/rapid-publisher/natural-earth/`; later runs are offline. To pre-download or centrally manage the file on HPC, set `RAPID_COUNTRY_BOUNDARIES` or pass `--country-boundaries PATH`. `--location` remains available as a manual override. Images with no country overlap are labeled `Offshore`.
 
@@ -49,4 +55,4 @@ For scheduled operation, scan only the retained window so deleted historical upl
 python -m prepare.prepare_daily SOURCE_ROOT OUTPUT_ROOT --newer-than-days 60
 ```
 
-An explicitly supplied `--date` takes precedence over the age filter. A missing product, unrecognized scene ID, unreadable TIFF, or missing CRS fails the command before that scene is copied.
+An explicitly supplied `--date` takes precedence over the age filter. A missing product or mask, unrecognized scene ID, unreadable TIFF, or missing CRS skips that scene before it is copied; remaining scenes continue. The single-scene command still exits unsuccessfully for these errors.

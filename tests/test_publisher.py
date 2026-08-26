@@ -29,7 +29,7 @@ class PublisherTests(unittest.TestCase):
         scene = root / "scene-one"
         scene.mkdir()
         metadata = {"scene_id": "scene-one", "acquisition_time": "2026-08-04T12:00:00Z"}
-        result_filename = f"{scene.name}_result.tif"
+        result_filename = f"{scene.name}_results.zip"
         metadata["result_filename"] = result_filename
         (scene / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
         for name in (result_filename, "quicklook.png", "quicklook_map.png"):
@@ -46,7 +46,7 @@ class PublisherTests(unittest.TestCase):
             self.assertEqual(client.upload_count, 2)
             self.assertEqual(
                 {key.rsplit("/", 1)[-1] for _, key in client.objects},
-                {f"{scene.name}_result.tif", "metadata.json"},
+                {f"{scene.name}_results.zip", "metadata.json"},
             )
             second = publish_scene(scene, config, client=client)
             self.assertEqual(client.upload_count, 2)
@@ -61,6 +61,15 @@ class PublisherTests(unittest.TestCase):
             (scene / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
             with self.assertRaises(PublishError):
                 publish_scene(scene, PublishConfig("b", "e", "p"), client=FakeS3())
+
+    def test_supports_legacy_morph_final_without_result_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scene = Path(tmp) / "legacy"
+            scene.mkdir()
+            (scene / "metadata.json").write_text(json.dumps({"scene_id": "legacy"}), encoding="utf-8")
+            (scene / "Morph_final.tif").write_bytes(b"legacy")
+            receipt = publish_scene(scene, PublishConfig("b", "e", "p"), client=FakeS3())
+            self.assertEqual({item["path"] for item in receipt["files"]}, {"Morph_final.tif", "metadata.json"})
 
 
 if __name__ == "__main__":

@@ -27,10 +27,29 @@ LOG = logging.getLogger("rapid.prepare")
 DATE_RE = re.compile(r"^20\d{2}-[01]\d-[0-3]\d$")
 SCENE_RE = re.compile(r"^(S1[A-Z])_.*?_(20\d{6}T\d{6})_(20\d{6}T\d{6})_")
 RESULT_SOURCE = Path("Morph") / "Morph_final.tif"
+MASK_SUFFIXES = ("ice", "cloud", "LIA", "desert")
 REQUIRED_SOURCES = {
     "quicklook.png": Path("quicklook.png"),
     "quicklook_map.png": Path("quicklook_map.png"),
 }
+README_TEXT = """RAPID Result Package
+
+Result classes (*_result.tif):
+  0 = Non-water
+  1 = Permanent water
+  2 = Positive occurrence
+  3 = High confidence
+  4 = Moderate confidence
+  5 = Low confidence
+
+Masks (masks/*.tif):
+  ice: 1 indicates ice or snow.
+  cloud: 1 indicates cloud-covered areas.
+  LIA: 1 indicates high local-incidence-angle or terrain-shadow areas.
+  desert: 1 indicates desert areas.
+
+For all masks, 0 indicates that the condition is not present and 255 is NoData.
+"""
 COUNTRY_BOUNDARIES_URL = "https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip"
 COUNTRY_BOUNDARIES_FILENAME = "ne_10m_admin_0_countries.zip"
 US_STATE_BOUNDARIES_URL = "https://www2.census.gov/geo/tiger/GENZ2025/shp/cb_2025_us_state_500k.zip"
@@ -66,6 +85,34 @@ def _copy_atomic(source: Path, destination: Path, overwrite: bool) -> str:
         temporary.unlink(missing_ok=True)
     LOG.info("COPY %s -> %s", source, destination)
     return "copied"
+
+
+def _write_result_archive(
+    destination: Path,
+    source_result: Path,
+    result_filename: str,
+    metadata_path: Path,
+    masks: dict[str, Path],
+    overwrite: bool,
+) -> str:
+    temporary = destination.with_name(f".{destination.name}.tmp-{os.getpid()}")
+    try:
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.write(source_result, result_filename)
+            archive.write(metadata_path, "metadata.json")
+            readme_info = zipfile.ZipInfo("README.txt", date_time=(1980, 1, 1, 0, 0, 0))
+            readme_info.compress_type = zipfile.ZIP_STORED
+            archive.writestr(readme_info, README_TEXT)
+            for name, path in masks.items():
+                archive.write(path, f"masks/{name}")
+        if not overwrite and _same_file(temporary, destination):
+            LOG.info("SKIP unchanged %s", destination)
+            return "skipped"
+        os.replace(temporary, destination)
+        LOG.info("WRITE %s", destination)
+        return "written"
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _scene_details(scene_id: str) -> tuple[str, datetime]:
@@ -232,11 +279,12 @@ def prepare_scene(
     us_state_boundaries: Path | None = None,
     overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Copy the three publishable products and generate metadata for one scene."""
+    """Prepare one downloadable result archive and its catalog metadata."""
     source_scene = source_scene.resolve()
     scene_id = source_scene.name
     satellite, acquired = _scene_details(scene_id)
-    required_sources = (RESULT_SOURCE, *REQUIRED_SOURCES.values())
+    masks = {f"{scene_id}_{suffix}.tif": Path("masks") / f"{scene_id}_{suffix}.tif" for suffix in MASK_SUFFIXES}
+    required_sources = (RESULT_SOURCE, *REQUIRED_SOURCES.values(), *masks.values())
     missing = [str(relative) for relative in required_sources if not (source_scene / relative).is_file()]
     if missing:
         raise PrepareError(f"Scene {scene_id} is missing: {', '.join(missing)}")
@@ -250,12 +298,12 @@ def prepare_scene(
 
     destination = output_date_dir.resolve() / scene_id
     destination.mkdir(parents=True, exist_ok=True)
-    result_filename = f"{scene_id}_result.tif"
+    result_tif_filename = f"{scene_id}_result.tif"
+    result_filename = f"{scene_id}_results.zip"
     actions = {
         name: _copy_atomic(source_scene / relative, destination / name, overwrite)
         for name, relative in REQUIRED_SOURCES.items()
     }
-    actions[result_filename] = _copy_atomic(source_scene / RESULT_SOURCE, destination / result_filename, overwrite)
     source_files = [source_scene / relative for relative in required_sources]
     processed = datetime.fromtimestamp(max(path.stat().st_mtime for path in source_files), timezone.utc)
     metadata = {
@@ -274,6 +322,14 @@ def prepare_scene(
         "center": center,
     }
     actions["metadata.json"] = _write_metadata(destination / "metadata.json", metadata)
+    actions[result_filename] = _write_result_archive(
+        destination / result_filename,
+        source_scene / RESULT_SOURCE,
+        result_tif_filename,
+        destination / "metadata.json",
+        {name: source_scene / relative for name, relative in masks.items()},
+        overwrite,
+    )
     LOG.info("PREPARED %s", destination)
     return {"scene_id": scene_id, "source": str(source_scene), "destination": str(destination), "actions": actions}
 
@@ -324,14 +380,17 @@ def prepare_daily_results(
         scenes = sorted(path for path in date_dir.iterdir() if path.is_dir() and path.name.startswith("S1"))
         LOG.info("DATE %s: %d scene(s)", date_dir.name, len(scenes))
         for scene in scenes:
-            results.append(prepare_scene(
-                scene,
-                destination_date,
-                location=location,
-                country_boundaries=country_boundaries,
-                us_state_boundaries=us_state_boundaries,
-                overwrite=overwrite,
-            ))
+            try:
+                results.append(prepare_scene(
+                    scene,
+                    destination_date,
+                    location=location,
+                    country_boundaries=country_boundaries,
+                    us_state_boundaries=us_state_boundaries,
+                    overwrite=overwrite,
+                ))
+            except PrepareError as exc:
+                LOG.error("SKIP scene %s: %s", scene.name, exc)
     return results
 
 
