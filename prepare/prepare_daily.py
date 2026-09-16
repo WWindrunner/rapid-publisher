@@ -26,6 +26,8 @@ from shapely.geometry import box, shape
 LOG = logging.getLogger("rapid.prepare")
 DATE_RE = re.compile(r"^20\d{2}-[01]\d-[0-3]\d$")
 SCENE_RE = re.compile(r"^(S1[A-Z])_.*?_(20\d{6}T\d{6})_(20\d{6}T\d{6})_")
+NISAR_RE = re.compile(r"^NISAR_.*?_(20\d{6}T\d{6})_(20\d{6}T\d{6})_")
+RS2_RE = re.compile(r"^RS2_.*?_(20\d{6})_(\d{6})_")
 RESULT_SOURCE = Path("Morph") / "Morph_final.tif"
 MASK_SUFFIXES = ("ice", "cloud", "LIA", "desert")
 REQUIRED_SOURCES = {
@@ -42,7 +44,7 @@ Result classes (*_result.tif):
   4 = Moderate confidence
   5 = Low confidence
 
-Masks (masks/*.tif):
+Optional masks (masks/*.tif; only available masks are included):
   ice: 1 indicates ice or snow.
   cloud: 1 indicates cloud-covered areas.
   LIA: 1 indicates high local-incidence-angle or terrain-shadow areas.
@@ -117,11 +119,18 @@ def _write_result_archive(
 
 def _scene_details(scene_id: str) -> tuple[str, datetime]:
     match = SCENE_RE.match(scene_id)
-    if not match:
-        raise PrepareError(f"Unsupported Sentinel-1 scene name: {scene_id}")
-    platform, acquisition = match.group(1), match.group(2)
-    acquired = datetime.strptime(acquisition, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
-    satellite = f"Sentinel-1{platform[-1]}"
+    if match:
+        satellite, acquisition = f"Sentinel-1{match.group(1)[-1]}", match.group(2)
+    elif match := NISAR_RE.match(scene_id):
+        satellite, acquisition = "NISAR", match.group(1)
+    elif match := RS2_RE.match(scene_id):
+        satellite, acquisition = "RADARSAT-2", f"{match.group(1)}T{match.group(2)}"
+    else:
+        raise PrepareError(f"Unsupported SAR scene name: {scene_id}")
+    try:
+        acquired = datetime.strptime(acquisition, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise PrepareError(f"Invalid acquisition time in scene name: {scene_id}") from exc
     return satellite, acquired
 
 
@@ -284,7 +293,8 @@ def prepare_scene(
     scene_id = source_scene.name
     satellite, acquired = _scene_details(scene_id)
     masks = {f"{scene_id}_{suffix}.tif": Path("masks") / f"{scene_id}_{suffix}.tif" for suffix in MASK_SUFFIXES}
-    required_sources = (RESULT_SOURCE, *REQUIRED_SOURCES.values(), *masks.values())
+    masks = {name: relative for name, relative in masks.items() if (source_scene / relative).is_file()}
+    required_sources = (RESULT_SOURCE, *REQUIRED_SOURCES.values())
     missing = [str(relative) for relative in required_sources if not (source_scene / relative).is_file()]
     if missing:
         raise PrepareError(f"Scene {scene_id} is missing: {', '.join(missing)}")
@@ -304,7 +314,7 @@ def prepare_scene(
         name: _copy_atomic(source_scene / relative, destination / name, overwrite)
         for name, relative in REQUIRED_SOURCES.items()
     }
-    source_files = [source_scene / relative for relative in required_sources]
+    source_files = [source_scene / relative for relative in (*required_sources, *masks.values())]
     processed = datetime.fromtimestamp(max(path.stat().st_mtime for path in source_files), timezone.utc)
     metadata = {
         "scene_id": scene_id,
@@ -366,7 +376,7 @@ def prepare_daily_results(
     us_state_boundaries: Path | None = None,
     overwrite: bool = False,
 ) -> list[dict[str, Any]]:
-    """Prepare all S1 scene directories for selected dates (all dates by default)."""
+    """Prepare S1, NISAR, and RS2 scenes for selected dates (all dates by default)."""
     source_root, output_root = source_root.resolve(), output_root.resolve()
     if not source_root.is_dir():
         raise PrepareError(f"Source root does not exist: {source_root}")
@@ -377,7 +387,7 @@ def prepare_daily_results(
         raise PrepareError("newer_than_days must be non-negative")
     for date_dir in _date_directories(source_root, dates, newer_than_days):
         destination_date = output_root / date_dir.name
-        scenes = sorted(path for path in date_dir.iterdir() if path.is_dir() and path.name.startswith("S1"))
+        scenes = sorted(path for path in date_dir.iterdir() if path.is_dir() and path.name.startswith(("S1", "NISAR_", "RS2_")))
         LOG.info("DATE %s: %d scene(s)", date_dir.name, len(scenes))
         for scene in scenes:
             try:

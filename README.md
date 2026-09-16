@@ -5,7 +5,7 @@ Independent Python and Linux HPC pipeline for publishing RAPID flood results to 
 ## Components
 
 - `publisher/`: uploads and verifies only a scene's primary result archive and metadata; unchanged objects are skipped by size and SHA-256. Prepared quicklooks remain local.
-- `prepare/`: packages the final TIFF, four masks, metadata, and a README from dated processing outputs.
+- `prepare/`: packages the final TIFF, available optional masks, metadata, and a README from dated Sentinel-1, NISAR, or RADARSAT-2 processing outputs.
 - `catalog/`: scans local scenes or R2, generates `catalog.json`, uploads it to R2, and verifies it.
 - `cleanup/`: removes locally verified scenes or expired R2 scenes, supports dry-run and age limits, and always protects `archive/`.
 - `hpc/`: fail-safe daily runner plus a Slurm template.

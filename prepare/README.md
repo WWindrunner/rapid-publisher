@@ -1,6 +1,6 @@
 # Daily result preparation
 
-The command scans `daily_results/YYYY-MM-DD/S1*/` and creates the minimal publishing structure under the matching date in `daily_results_upload`. Original results are never changed.
+The command scans `S1*`, `NISAR_*`, and `RS2_*` scene directories under `daily_results/YYYY-MM-DD/` and creates the minimal publishing structure under the matching date in `daily_results_upload`. Original results are never changed.
 
 For each scene it copies only:
 
@@ -16,7 +16,9 @@ generated metadata.json          -> <SAR scene ID>_results.zip/metadata.json
 generic result legend            -> <SAR scene ID>_results.zip/README.txt
 ```
 
-It derives the satellite and acquisition time from the Sentinel-1 scene ID, reads WGS84 bounds and center from the GeoTIFF, detects countries covered by the image, and writes `metadata.json`. The ZIP uses stored entries because the GeoTIFFs are already compact. Unchanged files are skipped by size and SHA-256.
+It derives the satellite and acquisition time automatically from the scene ID: Sentinel-1 and NISAR use the first `YYYYMMDDTHHMMSS` timestamp; RS2 (RADARSAT-2) uses `YYYYMMDD_HHMMSS`. It reads WGS84 bounds and center from the GeoTIFF, detects countries covered by the image, and writes `metadata.json`. The ZIP uses stored entries because the GeoTIFFs are already compact. Unchanged files are skipped by size and SHA-256.
+
+The four masks listed above are optional and included only when present with the matching scene ID. A missing or empty `masks` directory produces a normal result ZIP without masks; the scene can still be uploaded. The final TIFF and both preview images remain required.
 
 Country detection intersects the image bounding box with the public-domain Natural Earth 1:10m Admin-0 polygons and selects the single country with the largest overlap. The first automatic run downloads the approximately 4.7 MiB archive from `https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip` and caches it under `~/.cache/rapid-publisher/natural-earth/`; later runs are offline. To pre-download or centrally manage the file on HPC, set `RAPID_COUNTRY_BOUNDARIES` or pass `--country-boundaries PATH`. `--location` remains available as a manual override. Images with no country overlap are labeled `Offshore`.
 
@@ -32,7 +34,7 @@ python -m prepare.prepare_daily \
   --verbose
 ```
 
-This command processes every `S1*` directory in the selected date, not only one scene. Repeat `--date` to select several dates, or omit it to scan all date folders. Use `--location "Mississippi Basin"` only when a manual label should replace automatic country detection.
+This command processes every `S1*`, `NISAR_*`, and `RS2_*` directory in the selected date. Repeat `--date` to select several dates, or omit it to scan all date folders. Use `--location "Mississippi Basin"` only when a manual label should replace automatic country detection.
 
 For a single-scene test, pass the original scene directory and the upload-copy root. The acquisition date is derived from the scene ID and its dated output directory is created automatically:
 
@@ -55,4 +57,4 @@ For scheduled operation, scan only the retained window so deleted historical upl
 python -m prepare.prepare_daily SOURCE_ROOT OUTPUT_ROOT --newer-than-days 60
 ```
 
-An explicitly supplied `--date` takes precedence over the age filter. A missing product or mask, unrecognized scene ID, unreadable TIFF, or missing CRS skips that scene before it is copied; remaining scenes continue. The single-scene command still exits unsuccessfully for these errors.
+An explicitly supplied `--date` takes precedence over the age filter. A missing required product or preview, unrecognized scene ID, unreadable TIFF, or missing CRS skips that scene before it is copied; remaining scenes continue. The single-scene command still exits unsuccessfully for these errors. Missing masks do not prevent preparation or publication.

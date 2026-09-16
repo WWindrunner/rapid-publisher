@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -10,12 +11,13 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from prepare.prepare_daily import PrepareError, _largest_overlap, prepare_daily_results
+from prepare.prepare_daily import PrepareError, _largest_overlap, _scene_details, prepare_daily_results
 
 
 class PrepareTests(unittest.TestCase):
-    def _source_scene(self, root: Path) -> Path:
-        scene = root / "2026-01-03" / "S1C_IW_GRDH_1SDV_20260103T015840_20260103T015905_005733_00B757_5B79"
+    def _source_scene(self, root: Path, name: str = "S1C_IW_GRDH_1SDV_20260103T015840_20260103T015905_005733_00B757_5B79") -> Path:
+        _, acquired = _scene_details(name)
+        scene = root / acquired.strftime("%Y-%m-%d") / name
         (scene / "Morph").mkdir(parents=True)
         with rasterio.open(
             scene / "Morph" / "Morph_final.tif",
@@ -81,7 +83,7 @@ class PrepareTests(unittest.TestCase):
             self.assertEqual(prepare_daily_results(source, output), [])
             self.assertFalse((output / "2026-01-03" / scene.name).exists())
 
-    def test_missing_mask_skips_scene_without_stopping_batch(self):
+    def test_missing_mask_still_prepares_both_scenes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source, output = root / "daily_results", root / "daily_results_upload"
@@ -94,8 +96,44 @@ class PrepareTests(unittest.TestCase):
                 old = complete / "masks" / f"{incomplete.name}_{suffix}.tif"
                 old.rename(complete / "masks" / f"{complete.name}_{suffix}.tif")
             results = prepare_daily_results(source, output, location="Test Basin")
-            self.assertEqual([item["scene_id"] for item in results], [complete.name])
-            self.assertFalse((output / "2026-01-03" / incomplete.name).exists())
+            self.assertEqual([item["scene_id"] for item in results], [incomplete.name, complete.name])
+            with zipfile.ZipFile(output / "2026-01-03" / incomplete.name / f"{incomplete.name}_results.zip") as archive:
+                masks = [name for name in archive.namelist() if name.startswith("masks/")]
+                self.assertEqual(len(masks), 3)
+                self.assertNotIn(f"masks/{incomplete.name}_cloud.tif", masks)
+
+    def test_new_satellites_and_optional_masks(self):
+        scenes = (
+            ("NISAR_L2_PR_GCOV_024_148_A_021_2005_QPDH_A_20260706T105633_20260706T105657_P05023_N_P_J_001", "NISAR", "2026-07-06T10:56:33Z"),
+            ("RS2_OK169887_PK1556976_DK1526200_SCWA_20260420_200024_VV_VH_SCF", "RADARSAT-2", "2026-04-20T20:00:24Z"),
+        )
+        # Use extended paths for both fixture creation and temporary cleanup on Windows.
+        temp_dir = "\\\\?\\" + tempfile.gettempdir() if os.name == "nt" else None
+        for name, satellite, timestamp in scenes:
+            for mask_count in (0, 1, 4, None):
+                with self.subTest(satellite=satellite, masks=mask_count), tempfile.TemporaryDirectory(dir=temp_dir) as tmp:
+                    root = Path(tmp)
+                    source, output = root / "source", root / "output"
+                    scene = self._source_scene(source, name)
+                    if mask_count is None:
+                        shutil.rmtree(scene / "masks")
+                    else:
+                        for mask in sorted((scene / "masks").iterdir())[mask_count:]:
+                            mask.unlink()
+                    results = prepare_daily_results(source, output, location="Test Basin")
+                    self.assertEqual(len(results), 1)
+                    destination = output / timestamp[:10] / name
+                    metadata = json.loads((destination / "metadata.json").read_text())
+                    self.assertEqual(metadata["satellite"], satellite)
+                    self.assertEqual(metadata["acquisition_time"], timestamp)
+                    with zipfile.ZipFile(destination / metadata["result_filename"]) as archive:
+                        self.assertIn(f"{name}_result.tif", archive.namelist())
+                        self.assertEqual(sum(item.startswith("masks/") for item in archive.namelist()), mask_count or 0)
+
+    def test_invalid_scene_names_raise_prepare_error(self):
+        for name in ("unknown", "RS2_TEST_20261320_200024_VV", "NISAR_TEST_20260706T256633_20260706T105657_X"):
+            with self.subTest(name=name), self.assertRaises(PrepareError):
+                _scene_details(name)
 
     def test_country_matching_returns_largest_bbox_overlap(self):
         records = (

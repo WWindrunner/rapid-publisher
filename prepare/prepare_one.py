@@ -16,7 +16,7 @@ from publisher.publisher import PublishConfig, PublishError, publish_scene
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare one RAPID scene and optionally publish it")
-    parser.add_argument("source_scene", type=Path, help="one source S1 scene directory")
+    parser.add_argument("source_scene", type=Path, help="one source S1, NISAR, or RS2 scene directory")
     parser.add_argument("output_root", type=Path, help="daily_results_upload destination root")
     parser.add_argument("--publish", action="store_true", help="upload this scene to R2 after preparation")
     parser.add_argument("--location", default=os.getenv("RAPID_LOCATION"), help="manually override automatic country detection")
