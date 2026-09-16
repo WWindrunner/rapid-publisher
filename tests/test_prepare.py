@@ -11,7 +11,7 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from prepare.prepare_daily import PrepareError, _largest_overlap, _scene_details, prepare_daily_results
+from prepare.prepare_daily import PrepareError, _largest_overlap, _scene_details, prepare_daily_results, prepare_scene
 
 
 class PrepareTests(unittest.TestCase):
@@ -35,7 +35,11 @@ class PrepareTests(unittest.TestCase):
         (scene / "quicklook_map.png").write_bytes(b"map")
         (scene / "masks").mkdir()
         for suffix in ("ice", "cloud", "LIA", "desert"):
-            (scene / "masks" / f"{scene.name}_{suffix}.tif").write_bytes(suffix.encode())
+            with rasterio.open(scene / "Morph" / "Morph_final.tif") as result:
+                profile = result.profile
+            profile.update(nodata=255)
+            with rasterio.open(scene / "masks" / f"{scene.name}_{suffix}.tif", "w", **profile) as mask:
+                mask.write(np.array([[0, 1, 255], [1, 0, 1]], dtype="uint8"), 1)
         (scene / "Morph" / "debug").mkdir()
         (scene / "Morph" / "debug" / "large.tmp").write_bytes(b"not copied")
         return scene
@@ -65,12 +69,20 @@ class PrepareTests(unittest.TestCase):
                         f"{scene.name}_result.tif",
                         "metadata.json",
                         "README.txt",
-                        *(f"masks/{scene.name}_{suffix}.tif" for suffix in ("ice", "cloud", "LIA", "desert")),
+                        f"{scene.name}_exclusion_masks.tif",
                     ]),
                 )
                 readme = archive.read("README.txt").decode()
                 self.assertIn("5 = Low confidence", readme)
                 self.assertIn("255 is NoData", readme)
+                with rasterio.MemoryFile(archive.read(f"{scene.name}_exclusion_masks.tif")) as memory:
+                    with memory.open() as masks:
+                        self.assertEqual(masks.descriptions, ("ice", "cloud", "LIA", "desert"))
+                        self.assertEqual(masks.compression.value, "LZW")
+                        self.assertEqual(masks.nodata, 255)
+                        self.assertEqual(masks.crs.to_epsg(), 4326)
+                        for band in range(1, 5):
+                            np.testing.assert_array_equal(masks.read(band), [[0, 1, 255], [1, 0, 1]])
             second = prepare_daily_results(source, output, location="Test Basin")
             self.assertTrue(all(action == "skipped" for action in second[0]["actions"].values()))
 
@@ -98,9 +110,10 @@ class PrepareTests(unittest.TestCase):
             results = prepare_daily_results(source, output, location="Test Basin")
             self.assertEqual([item["scene_id"] for item in results], [incomplete.name, complete.name])
             with zipfile.ZipFile(output / "2026-01-03" / incomplete.name / f"{incomplete.name}_results.zip") as archive:
-                masks = [name for name in archive.namelist() if name.startswith("masks/")]
-                self.assertEqual(len(masks), 3)
-                self.assertNotIn(f"masks/{incomplete.name}_cloud.tif", masks)
+                self.assertFalse(any(name.startswith("masks/") for name in archive.namelist()))
+                with rasterio.MemoryFile(archive.read(f"{incomplete.name}_exclusion_masks.tif")) as memory:
+                    with memory.open() as masks:
+                        self.assertEqual(masks.descriptions, ("ice", "LIA", "desert"))
 
     def test_new_satellites_and_optional_masks(self):
         scenes = (
@@ -128,7 +141,34 @@ class PrepareTests(unittest.TestCase):
                     self.assertEqual(metadata["acquisition_time"], timestamp)
                     with zipfile.ZipFile(destination / metadata["result_filename"]) as archive:
                         self.assertIn(f"{name}_result.tif", archive.namelist())
-                        self.assertEqual(sum(item.startswith("masks/") for item in archive.namelist()), mask_count or 0)
+                        self.assertFalse(any(item.startswith("masks/") for item in archive.namelist()))
+                        if mask_count:
+                            with rasterio.MemoryFile(archive.read(f"{name}_exclusion_masks.tif")) as memory:
+                                with memory.open() as masks:
+                                    self.assertEqual(masks.count, mask_count)
+                                    self.assertEqual(list(masks.descriptions), [band["name"] for band in metadata["exclusion_masks"]["bands"]])
+                        else:
+                            self.assertNotIn(f"{name}_exclusion_masks.tif", archive.namelist())
+                            self.assertNotIn("exclusion_masks", metadata)
+
+    def test_single_scene_rejects_bad_masks_and_preserves_existing_archive(self):
+        for invalid in ("grid", "values"):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                scene = self._source_scene(root / "source")
+                output = root / "output"
+                prepared = prepare_scene(scene, output, location="Test Basin")
+                archive = Path(prepared["destination"]) / f"{scene.name}_results.zip"
+                original = archive.read_bytes()
+                with rasterio.open(scene / "masks" / f"{scene.name}_ice.tif", "r+") as mask:
+                    if invalid == "grid":
+                        mask.transform = from_origin(-94, 40, 0.1, 0.1)
+                    else:
+                        mask.write(np.full((2, 3), 2, dtype="uint8"), 1)
+                with self.assertRaises(PrepareError):
+                    prepare_scene(scene, output, location="Test Basin")
+                self.assertEqual(archive.read_bytes(), original)
+                self.assertFalse(list(archive.parent.glob("masks-*")))
 
     def test_invalid_scene_names_raise_prepare_error(self):
         for name in ("unknown", "RS2_TEST_20261320_200024_VV", "NISAR_TEST_20260706T256633_20260706T105657_X"):

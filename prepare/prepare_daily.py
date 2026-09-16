@@ -44,7 +44,10 @@ Result classes (*_result.tif):
   4 = Moderate confidence
   5 = Low confidence
 
-Optional masks (masks/*.tif; only available masks are included):
+Optional exclusion masks (*_exclusion_masks.tif):
+  One uint8 band per available mask, ordered ice, cloud, LIA, desert.
+  Missing masks are omitted; see metadata.json exclusion_masks.bands for band IDs.
+  Band descriptions contain the mask names. Compression is lossless LZW.
   ice: 1 indicates ice or snow.
   cloud: 1 indicates cloud-covered areas.
   LIA: 1 indicates high local-incidence-angle or terrain-shadow areas.
@@ -104,9 +107,19 @@ def _write_result_archive(
             archive.write(metadata_path, "metadata.json")
             readme_info = zipfile.ZipInfo("README.txt", date_time=(1980, 1, 1, 0, 0, 0))
             readme_info.compress_type = zipfile.ZIP_STORED
-            archive.writestr(readme_info, README_TEXT)
-            for name, path in masks.items():
-                archive.write(path, f"masks/{name}")
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            band_legend = "\nIncluded exclusion mask bands:\n" + "".join(
+                f"  Band {band['band']}: {band['name']}\n"
+                for band in metadata.get("exclusion_masks", {}).get("bands", [])
+            ) if masks else "\nNo exclusion masks are available for this scene.\n"
+            archive.writestr(readme_info, README_TEXT + band_legend)
+            if masks:
+                with tempfile.TemporaryDirectory(prefix="masks-", dir=destination.parent) as tmp:
+                    merged = Path(tmp) / "masks.tif"
+                    _merge_masks(merged, source_result, masks)
+                    info = zipfile.ZipInfo(metadata["exclusion_masks"]["filename"], date_time=(1980, 1, 1, 0, 0, 0))
+                    with merged.open("rb") as source, archive.open(info, "w", force_zip64=True) as target:
+                        shutil.copyfileobj(source, target, length=1024 * 1024)
         if not overwrite and _same_file(temporary, destination):
             LOG.info("SKIP unchanged %s", destination)
             return "skipped"
@@ -115,6 +128,34 @@ def _write_result_archive(
         return "written"
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _merge_masks(destination: Path, source_result: Path, masks: dict[str, Path]) -> None:
+    """Merge aligned binary masks without loading entire scenes into memory."""
+    try:
+        with rasterio.open(source_result) as reference:
+            profile = dict(driver="GTiff", width=reference.width, height=reference.height,
+                           crs=reference.crs, transform=reference.transform, count=len(masks),
+                           dtype="uint8", nodata=255, compress="LZW", tiled=True,
+                           blockxsize=256, blockysize=256, interleave="band", BIGTIFF="IF_SAFER")
+            with rasterio.open(destination, "w", **profile) as output:
+                for band, (name, path) in enumerate(masks.items(), start=1):
+                    with rasterio.open(path) as source:
+                        if (source.count != 1 or source.crs != reference.crs
+                                or source.transform != reference.transform
+                                or source.width != reference.width or source.height != reference.height):
+                            raise PrepareError(f"Mask must be single-band and aligned with the result: {path}")
+                        output.set_band_description(band, Path(name).stem.rsplit("_", 1)[-1])
+                        for _, window in output.block_windows(band):
+                            data = source.read(1, window=window, masked=True)
+                            valid = data.compressed()
+                            if not ((valid == 0) | (valid == 1) | (valid == 255)).all():
+                                raise PrepareError(f"Mask contains values other than 0, 1, or 255: {path}")
+                            output.write(data.astype("uint8").filled(255), band, window=window)
+    except PrepareError:
+        raise
+    except Exception as exc:
+        raise PrepareError(f"Cannot merge exclusion masks: {exc}") from exc
 
 
 def _scene_details(scene_id: str) -> tuple[str, datetime]:
@@ -331,6 +372,13 @@ def prepare_scene(
         "bbox": bbox,
         "center": center,
     }
+    if masks:
+        metadata["exclusion_masks"] = {
+            "filename": f"{scene_id}_exclusion_masks.tif",
+            "bands": [{"band": band, "name": Path(name).stem.rsplit("_", 1)[-1]}
+                      for band, name in enumerate(masks, start=1)],
+            "nodata": 255,
+        }
     actions["metadata.json"] = _write_metadata(destination / "metadata.json", metadata)
     actions[result_filename] = _write_result_archive(
         destination / result_filename,

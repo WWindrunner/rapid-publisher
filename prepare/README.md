@@ -8,17 +8,16 @@ For each scene it copies only:
 quicklook.png                    -> quicklook.png
 quicklook_map.png                -> quicklook_map.png
 Morph/Morph_final.tif            -> <SAR scene ID>_results.zip/<SAR scene ID>_result.tif
-masks/<SAR scene ID>_ice.tif     -> <SAR scene ID>_results.zip/masks/
-masks/<SAR scene ID>_cloud.tif   -> <SAR scene ID>_results.zip/masks/
-masks/<SAR scene ID>_LIA.tif     -> <SAR scene ID>_results.zip/masks/
-masks/<SAR scene ID>_desert.tif  -> <SAR scene ID>_results.zip/masks/
+masks/<SAR scene ID>_*.tif       -> <SAR scene ID>_results.zip/<SAR scene ID>_exclusion_masks.tif
 generated metadata.json          -> <SAR scene ID>_results.zip/metadata.json
 generic result legend            -> <SAR scene ID>_results.zip/README.txt
 ```
 
 It derives the satellite and acquisition time automatically from the scene ID: Sentinel-1 and NISAR use the first `YYYYMMDDTHHMMSS` timestamp; RS2 (RADARSAT-2) uses `YYYYMMDD_HHMMSS`. It reads WGS84 bounds and center from the GeoTIFF, detects countries covered by the image, and writes `metadata.json`. The ZIP uses stored entries because the GeoTIFFs are already compact. Unchanged files are skipped by size and SHA-256.
 
-The four masks listed above are optional and included only when present with the matching scene ID. A missing or empty `masks` directory produces a normal result ZIP without masks; the scene can still be uploaded. The final TIFF and both preview images remain required.
+The source masks (`ice`, `cloud`, `LIA`, `desert`) are optional and included only when present with the matching scene ID. Preparation merges them into one LZW-compressed uint8 GeoTIFF at the ZIP root, with one band per available mask in that order. There is no `masks/` directory in the ZIP. Band descriptions, `metadata.json` (`exclusion_masks.filename` and `exclusion_masks.bands`), and the packaged README identify each band. Values are 0 (absent), 1 (present), and 255 (NoData); source NoData pixels are normalized to 255. Missing mask types are omitted, not replaced with zero bands.
+
+A missing or empty source `masks` directory produces a normal result ZIP without an exclusion-mask TIFF; the scene can still be uploaded. The final TIFF and both preview images remain required. Available masks must be single-band and match the result's CRS, transform, width, and height. Misaligned masks or unexpected valid pixel values fail preparation instead of being silently resampled or converted. The merge uses windowed reads and existing Rasterio, with no additional Python dependency. Both `prepare_one` and `prepare_daily` use this packaging logic.
 
 Country detection intersects the image bounding box with the public-domain Natural Earth 1:10m Admin-0 polygons and selects the single country with the largest overlap. The first automatic run downloads the approximately 4.7 MiB archive from `https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip` and caches it under `~/.cache/rapid-publisher/natural-earth/`; later runs are offline. To pre-download or centrally manage the file on HPC, set `RAPID_COUNTRY_BOUNDARIES` or pass `--country-boundaries PATH`. `--location` remains available as a manual override. Images with no country overlap are labeled `Offshore`.
 
