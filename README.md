@@ -59,12 +59,13 @@ python -m prepare.prepare_daily \
 python -m publisher.publisher \
   /shared/stormcenter/Shen/retrieval/RAPID/daily_results_upload/2026-08-04/SCENE_ID \
   --verbose
-python -m catalog.generator --source r2 --output catalog.json --upload-r2
 python -m cleanup.cleanup /scratch/$USER/rapid-results --older-than-days 60
 python -m cleanup.cleanup /scratch/$USER/rapid-results --older-than-days 60 --execute
 ```
 
 For a one-scene end-to-end test, use `python -m prepare.prepare_one SOURCE_SCENE OUTPUT_ROOT --publish --verbose`.
+
+Publication now updates the remote catalog incrementally after scene files are verified. No separate catalog command is needed during normal publication. Initialize a missing catalog or repair it with `python -m catalog.generator --source r2 --output catalog.json --upload-r2`; pause publication and remote cleanup while running this full rebuild.
 
 The first cleanup command is a dry-run. See `hpc/README.md` before scheduling `hpc/run_daily.sh`.
 

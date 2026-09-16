@@ -1,5 +1,11 @@
 # Catalog Generator
 
+Normal publication (`publisher.publisher` or `prepare.prepare_one --publish`) reads the existing remote catalog and upserts only the verified scene. It does not list R2 scenes or read other scenes' metadata. Unchanged records skip the catalog write. R2 cleanup removes deleted records; local cleanup does not change the remote catalog.
+
+Incremental writes use the catalog ETag with `IfMatch`, retrying concurrent catalog changes up to five times. This protects different scenes' updates; do not concurrently overwrite or delete the same scene. Both paths honor `R2_CATALOG_KEY`. An update failure fails publication; rerun the same publication command to retry without re-uploading unchanged scene files.
+
+The full generator below remains an initialization/repair tool. A missing or malformed catalog is never silently replaced by a one-scene catalog. Stop publishers and remote cleanup during full repair, because full rebuild replaces the complete catalog. After a remote deletion succeeds but its catalog update fails, use full repair to remove stale entries.
+
 Generate from local scenes:
 
 ```powershell

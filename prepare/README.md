@@ -50,6 +50,8 @@ Add `--publish` to prepare and immediately upload only that scene. R2 credential
 python -m prepare.prepare_one SOURCE_SCENE OUTPUT_ROOT --publish --verbose
 ```
 
+Successful publication also updates the existing remote catalog incrementally; no separate full catalog generation is needed. `prepare_daily` only prepares files; the HPC runner publishes them and updates the catalog through the same publisher.
+
 For scheduled operation, scan only the retained window so deleted historical upload copies are not recreated:
 
 ```bash

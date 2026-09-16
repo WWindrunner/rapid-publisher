@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from catalog.generator import generate_catalog, scan_local, upload_catalog
 from cleanup.cleanup import cleanup, cleanup_r2, find_candidates, find_r2_candidates
@@ -150,7 +151,9 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(find_r2_candidates(client, "bucket", older_than_days=60), expected)
         self.assertEqual(cleanup_r2(client, "bucket", older_than_days=60), expected)
         self.assertIn("scenes/202606/old/metadata.json", client.objects)
-        cleanup_r2(client, "bucket", older_than_days=60, dry_run=False)
+        with patch("cleanup.cleanup.update_catalog") as update:
+            cleanup_r2(client, "bucket", older_than_days=60, dry_run=False)
+            update.assert_called_once_with(client, "bucket", remove_ids=["old"], key="catalog.json")
         self.assertNotIn("scenes/202606/old/metadata.json", client.objects)
         self.assertNotIn("scenes/202606/old/old_result.tif", client.objects)
         self.assertIn("scenes/202608/recent/metadata.json", client.objects)

@@ -13,3 +13,5 @@ python -m publisher.publisher C:\results\scene-id --verbose
 ```
 
 Add `--overwrite` to upload all files. The public base URL must be a custom domain or an R2 public-development URL; the S3 endpoint itself is not public.
+
+After verifying both files, publication incrementally updates the existing R2 catalog and then writes the receipt. All catalog metadata fields are required, including for legacy TIFF scenes. A failed catalog update fails the command; rerun it to retry, reusing verified unchanged objects. `R2_CATALOG_KEY` selects the catalog object. Initialize a missing catalog using `python -m catalog.generator --source r2 --upload-r2` before publication. Conditional catalog writes require boto3 >= 1.36; update the existing environment if needed.

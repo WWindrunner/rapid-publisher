@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from catalog.incremental import update_catalog
+
 LOG = logging.getLogger("rapid.cleanup")
 RECEIPT = ".rapid-upload.json"
 
@@ -117,6 +119,7 @@ def cleanup_r2(
     prefix: str = "scenes",
     older_than_days: int | None = None,
     dry_run: bool = True,
+    catalog_key: str = "catalog.json",
 ) -> list[str]:
     """Delete every object under expired R2 scene prefixes; dry-run by default."""
     candidates = find_r2_candidates(client, bucket, prefix, older_than_days)
@@ -133,6 +136,10 @@ def cleanup_r2(
             response = client.delete_objects(Bucket=bucket, Delete={"Objects": keys[start:start + 1000], "Quiet": True})
             if response.get("Errors"):
                 raise RuntimeError(f"R2 deletion failed for {scene_prefix}: {response['Errors']}")
+        try:
+            update_catalog(client, bucket, remove_ids=[scene_prefix.rsplit("/", 1)[-1]], key=catalog_key)
+        except Exception as exc:
+            raise RuntimeError(f"Deleted {scene_prefix}, but catalog update failed; run catalog.generator --source r2 --upload-r2 to repair: {exc}") from exc
     return candidates
 
 
@@ -163,6 +170,7 @@ def main() -> int:
             prefix=args.prefix,
             older_than_days=args.older_than_days,
             dry_run=not args.execute,
+            catalog_key=os.getenv("R2_CATALOG_KEY", "catalog.json"),
         )
     else:
         if args.root is None:

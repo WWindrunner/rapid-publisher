@@ -48,11 +48,7 @@ while IFS= read -r -d '' metadata_path; do
   python -m publisher.publisher "$scene_dir" --verbose
 done < <(find "$RAPID_RESULTS_DIR" -type f -name metadata.json -print0)
 
-catalog_tmp="${TMPDIR:-/tmp}/rapid-catalog-${USER}.json"
-python -m catalog.generator \
-  --source r2 \
-  --output "$catalog_tmp" \
-  --upload-r2
+# Each successful publication incrementally updates the remote catalog.
 
 python -m cleanup.cleanup \
   "$RAPID_RESULTS_DIR" \

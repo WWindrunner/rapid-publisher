@@ -12,7 +12,6 @@ Preview and then delete expired scenes from Cloudflare R2 using the existing `R2
 ```powershell
 python -m cleanup.cleanup --r2 --older-than-days 60
 python -m cleanup.cleanup --r2 --older-than-days 60 --execute
-python -m catalog.generator --source r2 --output catalog.json --upload-r2
 ```
 
-Regenerate and upload `catalog.json` after R2 cleanup so deleted scenes disappear from the website.
+Executed R2 cleanup incrementally removes each deleted scene from the remote catalog. Dry-run and local cleanup do not change the catalog. If files were deleted but catalog updating failed, pause publication and run `python -m catalog.generator --source r2 --output catalog.json --upload-r2` to repair it.

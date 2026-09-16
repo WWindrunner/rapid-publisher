@@ -1,6 +1,6 @@
 # HPC automation
 
-`run_daily.sh` first normalizes retained `daily_results/YYYY-MM-DD/S1*/` folders, then publishes every prepared scene, regenerates and uploads `catalog.json`, and finally deletes verified upload copies older than the retention period. Dates outside the retention window are not recopied. Original processing results are never deleted. Publisher checksum checks make reruns inexpensive, `archive` is protected, and `set -e` ensures cleanup never runs after a failure.
+`run_daily.sh` first normalizes retained S1, NISAR, and RS2 scene folders, then publishes every prepared scene with an incremental remote catalog update, and finally deletes verified upload copies older than the retention period. It does not rebuild the catalog by scanning R2. Dates outside the retention window are not recopied. Original processing results are never deleted. Publisher checksum checks make reruns inexpensive, `archive` is protected, and `set -e` ensures cleanup never runs after a failure. Initialize a missing catalog with the full repair command before the first run.
 
 Create the recommended Conda environment and set up permissions:
 

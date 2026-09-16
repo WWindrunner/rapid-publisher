@@ -18,6 +18,9 @@ from urllib.parse import quote
 import boto3
 from botocore.exceptions import ClientError
 
+from catalog.generator import _record
+from catalog.incremental import update_catalog
+
 LOG = logging.getLogger("rapid.publisher")
 RECEIPT_NAME = ".rapid-upload.json"
 
@@ -33,6 +36,7 @@ class PublishConfig:
     public_base_url: str
     prefix: str = "scenes"
     region: str = "auto"
+    catalog_key: str = "catalog.json"
 
     @classmethod
     def from_env(cls) -> "PublishConfig":
@@ -51,6 +55,7 @@ class PublishConfig:
             public_base_url=required["public_base_url"] or "",
             prefix=os.getenv("R2_PREFIX", "scenes").strip("/"),
             region=os.getenv("AWS_DEFAULT_REGION", "auto"),
+            catalog_key=os.getenv("R2_CATALOG_KEY", "catalog.json"),
         )
 
 
@@ -138,6 +143,12 @@ def publish_scene(
     # The preparation directory intentionally retains quicklooks for inspection,
     # but the website only needs metadata and the primary downloadable result in R2.
     files = [scene_dir / name for name in publish_files]
+    try:
+        record = _record(metadata, scene_id, result_filename,
+                         {name: _url(config.public_base_url, f"{root_key}/{name}") for name in publish_files},
+                         (scene_dir / result_filename).stat().st_size)
+    except ValueError as exc:
+        raise PublishError(str(exc)) from exc
 
     uploaded: list[dict[str, Any]] = []
     for path in files:
@@ -161,12 +172,17 @@ def publish_scene(
         LOG.info("VERIFIED %s (%d bytes)", key, size)
         uploaded.append({"path": relative, "key": key, "url": _url(config.public_base_url, key), "size": size, "sha256": checksum, "action": action})
 
+    try:
+        catalog_action = update_catalog(client, config.bucket, records=[record], key=config.catalog_key)
+    except Exception as exc:
+        raise PublishError(f"Scene files are verified, but catalog update failed; rerun publication to retry: {exc}") from exc
     receipt = {
         "scene_id": scene_id,
         "bucket": config.bucket,
         "prefix": root_key,
         "uploaded_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "verified": True,
+        "catalog_action": catalog_action,
         "files": uploaded,
     }
     (scene_dir / RECEIPT_NAME).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
