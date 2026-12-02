@@ -243,6 +243,10 @@ class PrepareTests(unittest.TestCase):
                 self.assertEqual(len(rows), 12)
             again = prepare_daily_results(source, output, location="Test Basin")
             self.assertTrue(all(action == "skipped" for action in again[0]["actions"].values()))
+            other = root / "other_upload"
+            prepare_daily_results(source, other, location="Test Basin")
+            self.assertEqual((other / "2026-12-01" / scene.name / f"{scene.name}_results.zip").read_bytes(),
+                             (destination / f"{scene.name}_results.zip").read_bytes())
 
     def test_rapid2_coherence_result_replaces_realtime_package(self):
         with tempfile.TemporaryDirectory() as tmp:

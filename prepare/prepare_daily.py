@@ -471,7 +471,10 @@ def _write_rapid2_archive(
                 (result_name, styled.read_bytes(), _zip_time(result)),
                 (f"{result_name}.aux.xml", _rapid2_aux_xml().encode("utf-8"), (1980, 1, 1, 0, 0, 0)),
             ]
-        members += [(name, path.read_bytes(), _zip_time(path)) for name, path in entries.items()]
+        # Generated files (metadata.json) get a fixed time, so a new preparation folder with
+        # unchanged content still produces a byte-identical ZIP and nothing is re-uploaded.
+        members += [(name, path.read_bytes(), (1980, 1, 1, 0, 0, 0) if name == "metadata.json" else _zip_time(path))
+                    for name, path in entries.items()]
         members.append(("README.md", readme.encode("utf-8"), (1980, 1, 1, 0, 0, 0)))
         with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED) as archive:
             for name, data, date_time in members:
