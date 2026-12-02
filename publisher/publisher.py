@@ -159,7 +159,9 @@ def publish_scene(
             LOG.info("SKIP unchanged %s", key)
             action = "skipped"
         else:
-            args: dict[str, Any] = {"Metadata": {"sha256": checksum}}
+            # Keys stay stable when a scene is republished (e.g. real-time result replaced by
+            # the coherence result), so CDN copies must revalidate instead of going stale.
+            args: dict[str, Any] = {"Metadata": {"sha256": checksum}, "CacheControl": "no-cache"}
             content_type, _ = mimetypes.guess_type(path.name)
             if content_type:
                 args["ContentType"] = content_type

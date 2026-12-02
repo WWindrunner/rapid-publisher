@@ -13,6 +13,31 @@ generated metadata.json          -> <SAR scene ID>_results.zip/metadata.json
 generic result legend            -> <SAR scene ID>_results.zip/README.txt
 ```
 
+## RAPID 2 scenes (`run_scenes.sh` / `run_coherence.sh` output)
+
+A scene directory that contains `result/` is packaged in the RAPID 2 layout instead:
+
+```text
+result/<ID>_coh_result.tif  (or <ID>_result.tif)  -> <ID>_results.zip/<ID>_result.tif
+result/<ID>_coh_quicklook.png (or <ID>_quicklook.png) -> <ID>_results.zip/<ID>_quicklook.png
+                                                    -> <ID>_quicklook.png (local copy, not uploaded)
+generated metadata.json                             -> <ID>_results.zip/metadata.json, metadata.json
+generated per-scene README.md (class legend)        -> <ID>_results.zip/README.md
+```
+
+The coherence result is used when it exists, otherwise the real-time result. `metadata.json` adds
+`product` (`RAPID 2`), `result_stage` (`realtime` or `coherence`) and `coherence_status`
+(`pending`, `skipped` when the daily job leaves `coherence/SKIPPED` (too few HyP3
+credits), `applied`, `not_needed` when `logs/coherence.log` reports 0 desert flood pixels, or
+`unavailable` when coherence products could not be obtained). There are no exclusion masks: snow,
+desert-undetermined and cloud information are classes of the result (100, 106, 116, 200, 250).
+Publish the real-time package first and run preparation and publication again after
+`run_coherence.sh`: the ZIP keeps its name and R2 key, so the catalog entry and download URL stay
+the same and only the content is replaced. Objects are uploaded with `Cache-Control: no-cache` so
+CDN copies revalidate after a replacement. Scenes without `result/` use the legacy layout below.
+
+## Legacy layout
+
 It derives the satellite and acquisition time automatically from the scene ID: Sentinel-1 and NISAR use the first `YYYYMMDDTHHMMSS` timestamp; RS2 (RADARSAT-2) uses `YYYYMMDD_HHMMSS`. It reads WGS84 bounds and center from the GeoTIFF, detects countries covered by the image, and writes `metadata.json`. The ZIP uses stored entries because the GeoTIFFs are already compact. Unchanged files are skipped by size and SHA-256.
 
 The source masks (`ice`, `cloud`, `LIA`, `desert`) are optional and included only when present with the matching scene ID. Preparation merges them into one LZW-compressed uint8 GeoTIFF at the ZIP root, with one band per available mask in that order. There is no `masks/` directory in the ZIP. Band descriptions, `metadata.json` (`exclusion_masks.filename` and `exclusion_masks.bands`), and the packaged README identify each band. Values are 0 (absent), 1 (present), and 255 (NoData); source NoData pixels are normalized to 255. Missing mask types are omitted, not replaced with zero bands.

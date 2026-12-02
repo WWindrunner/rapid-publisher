@@ -170,6 +170,142 @@ class PrepareTests(unittest.TestCase):
                 self.assertEqual(archive.read_bytes(), original)
                 self.assertFalse(list(archive.parent.glob("masks-*")))
 
+    RAPID2_NAME = "S1D_IW_GRDH_1SDV_20261201T014925_20261201T014950_005705_00AF66_AA1A"
+
+    def _write_map(self, path: Path, values) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with rasterio.open(path, "w", driver="GTiff", height=2, width=3, count=1, dtype="uint8",
+                           crs="EPSG:4326", nodata=255, transform=from_origin(-118, 34, 0.1, 0.1)) as dataset:
+            dataset.write(np.array(values, dtype="uint8"), 1)
+
+    def _rapid2_scene(self, root: Path) -> Path:
+        name = self.RAPID2_NAME
+        scene = root / "2026-12-01" / name
+        self._write_map(scene / "result" / f"{name}_result.tif", [[0, 1, 2], [200, 100, 255]])
+        (scene / "result" / f"{name}_quicklook.png").write_bytes(b"realtime quicklook")
+        (scene / "rapid").mkdir()
+        (scene / "rapid" / "Morph_no_coh.tif").write_bytes(b"not packaged")
+        return scene
+
+    def _add_coherence(self, scene: Path, *, products: bool = True, pixels: int = 5) -> None:
+        name = scene.name
+        self._write_map(scene / "result" / f"{name}_coh_result.tif", [[0, 1, 2], [3, 100, 255]])
+        (scene / "result" / f"{name}_coh_quicklook.png").write_bytes(b"coherence quicklook")
+        (scene / "logs").mkdir(exist_ok=True)
+        (scene / "logs" / "coherence.log").write_text(f"[{name}] desert flood pixels: {pixels}\n")
+        if products:
+            self._write_map(scene / "coherence" / f"{name}_coh.tif", [[0, 0, 0], [1, 0, 255]])
+
+    def test_rapid2_realtime_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, output = root / "daily_results", root / "daily_results_upload"
+            scene = self._rapid2_scene(source)
+            results = prepare_daily_results(source, output, location="Test Basin")
+            self.assertEqual(len(results), 1)
+            self.assertEqual((results[0]["result_stage"], results[0]["coherence_status"]), ("realtime", "pending"))
+            destination = output / "2026-12-01" / scene.name
+            self.assertEqual(sorted(path.name for path in destination.iterdir()),
+                             sorted([f"{scene.name}_results.zip", "metadata.json", f"{scene.name}_quicklook.png"]))
+            metadata = json.loads((destination / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["result_filename"], f"{scene.name}_results.zip")
+            self.assertEqual(metadata["product"], "RAPID 2")
+            self.assertEqual((metadata["result_stage"], metadata["coherence_status"]), ("realtime", "pending"))
+            self.assertEqual(metadata["satellite"], "Sentinel-1D")
+            self.assertEqual(metadata["bbox"], [-118.0, 33.8, -117.7, 34.0])
+            self.assertNotIn("exclusion_masks", metadata)
+            with zipfile.ZipFile(destination / metadata["result_filename"]) as archive:
+                self.assertEqual(sorted(archive.namelist()), sorted([
+                    f"{scene.name}_result.tif", f"{scene.name}_result.tif.aux.xml", f"{scene.name}_quicklook.png",
+                    "README.md", "metadata.json"]))
+                self.assertEqual(archive.read(f"{scene.name}_quicklook.png"), b"realtime quicklook")
+                self.assertEqual(json.loads(archive.read("metadata.json")), metadata)
+                readme = archive.read("README.md").decode()
+                self.assertLess(readme.index("- 0: Not water"), readme.index("Scene:"))
+                for text in ("- 2: Flood: positive occurrence", "- 3: Flood: high confidence",
+                             "- 200: Undetermined (desert)", "- 250: Cloud", "- 116: Possible snow",
+                             "- 255: No data", "still being checked"):
+                    self.assertIn(text, readme)
+                self.assertNotIn("|", readme)
+                with rasterio.MemoryFile(archive.read(f"{scene.name}_result.tif")) as memory, memory.open() as result:
+                    np.testing.assert_array_equal(result.read(1), [[0, 1, 2], [200, 100, 255]])
+                    self.assertEqual(result.colormap(1)[3], (133, 92, 219, 255))
+                    self.assertEqual(result.colormap(1)[200], (204, 140, 38, 255))
+                    self.assertEqual(result.descriptions, ("RAPID flood class",))
+                    self.assertEqual(result.tags(1)["CLASS_200"], "Undetermined (desert)")
+                    self.assertEqual(result.nodata, 255)
+                from xml.etree import ElementTree
+                table = ElementTree.fromstring(archive.read(f"{scene.name}_result.tif.aux.xml")).find(
+                    "PAMRasterBand/GDALRasterAttributeTable")
+                rows = {row[0].text: row[1].text for row in (r.findall("F") for r in table.findall("Row"))}
+                self.assertEqual(rows["2"], "Flood: positive occurrence")
+                self.assertEqual(rows["250"], "Cloud")
+                self.assertEqual(len(rows), 12)
+            again = prepare_daily_results(source, output, location="Test Basin")
+            self.assertTrue(all(action == "skipped" for action in again[0]["actions"].values()))
+
+    def test_rapid2_coherence_result_replaces_realtime_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, output = root / "daily_results", root / "daily_results_upload"
+            scene = self._rapid2_scene(source)
+            prepare_daily_results(source, output, location="Test Basin")
+            destination = output / "2026-12-01" / scene.name
+            zip_path = destination / f"{scene.name}_results.zip"
+            realtime_zip = zip_path.read_bytes()
+            self._add_coherence(scene)
+            results = prepare_daily_results(source, output, location="Test Basin")
+            self.assertEqual(results[0]["actions"][zip_path.name], "written")
+            self.assertNotEqual(zip_path.read_bytes(), realtime_zip)
+            metadata = json.loads((destination / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual((metadata["result_stage"], metadata["coherence_status"]), ("coherence", "applied"))
+            self.assertEqual((destination / f"{scene.name}_quicklook.png").read_bytes(), b"coherence quicklook")
+            with zipfile.ZipFile(zip_path) as archive:
+                self.assertEqual(sorted(archive.namelist()), sorted([
+                    f"{scene.name}_result.tif", f"{scene.name}_result.tif.aux.xml", f"{scene.name}_quicklook.png",
+                    "README.md", "metadata.json"]))
+                self.assertEqual(archive.read(f"{scene.name}_quicklook.png"), b"coherence quicklook")
+                self.assertIn("checked with radar coherence", archive.read("README.md").decode())
+                with rasterio.MemoryFile(archive.read(f"{scene.name}_result.tif")) as memory, memory.open() as result:
+                    np.testing.assert_array_equal(result.read(1), [[0, 1, 2], [3, 100, 255]])
+
+    def test_rapid2_coherence_status_without_products(self):
+        for pixels, expected, text in ((0, "not_needed", "No desert areas needed checking"),
+                                       (12, "unavailable", "could not be checked")):
+            with self.subTest(pixels=pixels), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                scene = self._rapid2_scene(root / "source")
+                self._add_coherence(scene, products=False, pixels=pixels)
+                prepared = prepare_scene(scene, root / "output", location="Test Basin")
+                self.assertEqual((prepared["result_stage"], prepared["coherence_status"]), ("coherence", expected))
+                with zipfile.ZipFile(Path(prepared["destination"]) / f"{scene.name}_results.zip") as archive:
+                    self.assertIn(text, archive.read("README.md").decode())
+
+    def test_rapid2_coherence_skipped_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scene = self._rapid2_scene(root / "source")
+            (scene / "coherence").mkdir()
+            (scene / "coherence" / "SKIPPED").write_text("HyP3 credits 3500 < 4000\n")
+            prepared = prepare_scene(scene, root / "output", location="Test Basin")
+            self.assertEqual((prepared["result_stage"], prepared["coherence_status"]), ("realtime", "skipped"))
+            with zipfile.ZipFile(Path(prepared["destination"]) / f"{scene.name}_results.zip") as archive:
+                self.assertIn("desert check was skipped", archive.read("README.md").decode())
+            self._add_coherence(scene)  # a later manual coherence run still takes precedence
+            prepared = prepare_scene(scene, root / "output", location="Test Basin")
+            self.assertEqual((prepared["result_stage"], prepared["coherence_status"]), ("coherence", "applied"))
+
+    def test_rapid2_missing_quicklook_fails_without_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, output = root / "daily_results", root / "daily_results_upload"
+            scene = self._rapid2_scene(source)
+            (scene / "result" / f"{scene.name}_quicklook.png").unlink()
+            self.assertEqual(prepare_daily_results(source, output), [])
+            self.assertFalse((output / "2026-12-01" / scene.name).exists())
+            with self.assertRaises(PrepareError):
+                prepare_scene(scene, output / "2026-12-01", location="Test Basin")
+
     def test_invalid_scene_names_raise_prepare_error(self):
         for name in ("unknown", "RS2_TEST_20261320_200024_VV", "NISAR_TEST_20260706T256633_20260706T105657_X"):
             with self.subTest(name=name), self.assertRaises(PrepareError):

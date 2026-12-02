@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
+from xml.sax.saxutils import escape
 
 import fiona
 import rasterio
@@ -55,6 +56,37 @@ Optional exclusion masks (*_exclusion_masks.tif):
 
 For all masks, 0 indicates that the condition is not present and 255 is NoData.
 """
+# RAPID 2 (run_scenes.sh / run_coherence.sh) layout: <scene>/result/<scene>_result.tif and
+# _quicklook.png (real-time), later <scene>_coh_result.tif and _coh_quicklook.png (coherence).
+RAPID2_RESULT_DIR = Path("result")
+RAPID2_PRODUCT = "RAPID 2"
+# (value, label, explanation or "", RGBA). Labels and colours match RAPID's Quick_look.py.
+RAPID2_CLASSES = (
+    (0, "Not water", "", (255, 255, 255, 0)),
+    (1, "Permanent water", "", (0, 51, 230, 255)),
+    (2, "Flood: positive occurrence", "", (173, 217, 255, 255)),
+    (3, "Flood: high confidence", "", (133, 92, 219, 255)),
+    (4, "Flood: moderate confidence", "", (242, 242, 179, 255)),
+    (5, "Flood: low confidence", "", (237, 71, 31, 255)),
+    (100, "Snow or ice", "Sentinel-2 saw snow 1-5 days before the SAR image", (0, 230, 255, 255)),
+    (106, "Likely snow", "snow possible; Sentinel-2 saw snow 6-15 days before", (0, 230, 255, 255)),
+    (116, "Possible snow", "snow possible; Sentinel-2 saw no snow, but only 6-15 days before", (0, 230, 255, 255)),
+    (200, "Undetermined (desert)", "possible flood in a desert area, not confirmed", (204, 140, 38, 255)),
+    (250, "Cloud", "water that could not be checked for snow because Sentinel-2 was cloudy", (153, 153, 153, 255)),
+    (255, "No data", "", (0, 0, 0, 0)),
+)
+RAPID2_STAGE_TEXT = {
+    ("realtime", "pending"): (
+        "Real-time result. Class 200 areas are still being checked; this file will be "
+        "replaced by the final result."
+    ),
+    ("coherence", "applied"): "Final result. Desert areas were checked with radar coherence.",
+    ("coherence", "not_needed"): "Final result. No desert areas needed checking.",
+    ("coherence", "unavailable"): "Final result. Desert areas could not be checked, so class 200 remains.",
+    ("realtime", "skipped"): "Final result. The desert check was skipped for this scene, so class 200 remains.",
+}
+# Written by the daily job when it skips the coherence step (e.g. too few HyP3 credits).
+RAPID2_COHERENCE_SKIPPED = Path("coherence") / "SKIPPED"
 COUNTRY_BOUNDARIES_URL = "https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip"
 COUNTRY_BOUNDARIES_FILENAME = "ne_10m_admin_0_countries.zip"
 US_STATE_BOUNDARIES_URL = "https://www2.census.gov/geo/tiger/GENZ2025/shp/cb_2025_us_state_500k.zip"
@@ -320,6 +352,203 @@ def _write_metadata(path: Path, metadata: dict[str, Any]) -> str:
     return "written"
 
 
+def _coherence_pixel_count(source_scene: Path) -> int | None:
+    """Desert flood pixel count that run_coherence.sh logged, or None when unknown."""
+    log = source_scene / "logs" / "coherence.log"
+    if not log.is_file():
+        return None
+    counts = re.findall(r"desert flood pixels: (\d+)", log.read_text(encoding="utf-8", errors="replace"))
+    return int(counts[-1]) if counts else None
+
+
+def _rapid2_sources(source_scene: Path, scene_id: str) -> tuple[Path, Path, str, str]:
+    """Pick the newest RAPID 2 result: coherence result when present, else the real-time one."""
+    result_dir = source_scene / RAPID2_RESULT_DIR
+    coh_result = result_dir / f"{scene_id}_coh_result.tif"
+    if coh_result.is_file():
+        quicklook = result_dir / f"{scene_id}_coh_quicklook.png"
+        if not quicklook.is_file():
+            raise PrepareError(f"Scene {scene_id} is missing: {RAPID2_RESULT_DIR / quicklook.name}")
+        if (source_scene / "coherence" / f"{scene_id}_coh.tif").is_file():
+            status = "applied"
+        elif _coherence_pixel_count(source_scene) == 0:
+            status = "not_needed"
+        else:
+            status = "unavailable"
+        return coh_result, quicklook, "coherence", status
+    result = result_dir / f"{scene_id}_result.tif"
+    quicklook = result_dir / f"{scene_id}_quicklook.png"
+    missing = [str(RAPID2_RESULT_DIR / path.name) for path in (result, quicklook) if not path.is_file()]
+    if missing:
+        raise PrepareError(f"Scene {scene_id} is missing: {', '.join(missing)}")
+    status = "skipped" if (source_scene / RAPID2_COHERENCE_SKIPPED).is_file() else "pending"
+    return result, quicklook, "realtime", status
+
+
+def _rapid2_readme(metadata: dict[str, Any]) -> str:
+    scene_id = metadata["scene_id"]
+    legend = "\n".join(
+        f"- {value}: {label}" + (f" - {explanation}" if explanation else "")
+        for value, label, explanation, _ in RAPID2_CLASSES
+    )
+    stage = RAPID2_STAGE_TEXT[(metadata["result_stage"], metadata["coherence_status"])]
+    return f"""# RAPID flood map
+
+Values in {scene_id}_result.tif:
+
+{legend}
+
+Classes 2-5 are flood. Class 200 is a possible flood in a desert area that could not be
+confirmed, because dry sand can look like water in radar images.
+
+{stage}
+
+Scene: {scene_id}
+Acquired (UTC): {metadata["acquisition_time"]}
+Location: {metadata["location"]}
+
+Files:
+- {scene_id}_result.tif: the flood map (GeoTIFF, WGS84).
+- {scene_id}_result.tif.aux.xml: class names for ArcGIS and QGIS; keep it next to the .tif.
+- {scene_id}_quicklook.png: preview of the radar image and the flood map.
+- metadata.json: scene details.
+"""
+
+
+def _rapid2_aux_xml() -> str:
+    """GDAL PAM sidecar with a thematic raster attribute table (read by ArcGIS Pro and QGIS)."""
+    fields = (("Value", 0, 5), ("Class_name", 2, 2), ("Red", 0, 6), ("Green", 0, 7), ("Blue", 0, 8))
+    lines = ['<PAMDataset>', '  <PAMRasterBand band="1">', '    <Description>RAPID flood class</Description>',
+             '    <GDALRasterAttributeTable tableType="thematic">']
+    for index, (name, field_type, usage) in enumerate(fields):
+        lines.append(f'      <FieldDefn index="{index}"><Name>{name}</Name><Type>{field_type}</Type>'
+                     f'<Usage>{usage}</Usage></FieldDefn>')
+    for index, (value, label, _, (red, green, blue, _)) in enumerate(RAPID2_CLASSES):
+        lines.append(f'      <Row index="{index}"><F>{value}</F><F>{escape(label)}</F>'
+                     f'<F>{red}</F><F>{green}</F><F>{blue}</F></Row>')
+    lines += ['    </GDALRasterAttributeTable>', '  </PAMRasterBand>', '</PAMDataset>', '']
+    return "\n".join(lines)
+
+
+def _styled_result(source: Path, destination: Path) -> None:
+    """Copy the result and embed the class colour table and class names (values unchanged)."""
+    shutil.copyfile(source, destination)
+    try:
+        with rasterio.open(destination, "r+") as dataset:
+            if dataset.count != 1 or dataset.dtypes[0] != "uint8":
+                raise PrepareError(f"RAPID 2 result must be single-band uint8: {source}")
+            colormap = {value: (0, 0, 0, 0) for value in range(256)}
+            colormap.update({value: rgba for value, _, _, rgba in RAPID2_CLASSES})
+            dataset.write_colormap(1, colormap)
+            dataset.set_band_description(1, "RAPID flood class")
+            dataset.update_tags(1, **{f"CLASS_{value}": label for value, label, _, _ in RAPID2_CLASSES})
+    except PrepareError:
+        raise
+    except Exception as exc:
+        raise PrepareError(f"Cannot add the colour table to {source}: {exc}") from exc
+
+
+def _zip_time(path: Path) -> tuple[int, int, int, int, int, int]:
+    """Entry time from the source file, so unchanged sources give byte-identical ZIPs."""
+    stamp = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    return (max(stamp.year, 1980), stamp.month, stamp.day, stamp.hour, stamp.minute, stamp.second)
+
+
+def _write_rapid2_archive(
+    destination: Path,
+    result: Path,
+    result_name: str,
+    entries: dict[str, Path],
+    readme: str,
+    overwrite: bool,
+) -> str:
+    temporary = destination.with_name(f".{destination.name}.tmp-{os.getpid()}")
+    try:
+        with tempfile.TemporaryDirectory(prefix="styled-", dir=destination.parent) as tmp:
+            styled = Path(tmp) / result_name
+            _styled_result(result, styled)
+            members: list[tuple[str, bytes, tuple[int, int, int, int, int, int]]] = [
+                (result_name, styled.read_bytes(), _zip_time(result)),
+                (f"{result_name}.aux.xml", _rapid2_aux_xml().encode("utf-8"), (1980, 1, 1, 0, 0, 0)),
+            ]
+        members += [(name, path.read_bytes(), _zip_time(path)) for name, path in entries.items()]
+        members.append(("README.md", readme.encode("utf-8"), (1980, 1, 1, 0, 0, 0)))
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED) as archive:
+            for name, data, date_time in members:
+                info = zipfile.ZipInfo(name, date_time=date_time)
+                info.compress_type = zipfile.ZIP_STORED
+                info.external_attr = 0o644 << 16
+                archive.writestr(info, data)
+        if not overwrite and _same_file(temporary, destination):
+            LOG.info("SKIP unchanged %s", destination)
+            return "skipped"
+        os.replace(temporary, destination)
+        LOG.info("WRITE %s", destination)
+        return "written"
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _prepare_rapid2_scene(
+    source_scene: Path,
+    output_date_dir: Path,
+    *,
+    location: str | None,
+    country_boundaries: Path | None,
+    us_state_boundaries: Path | None,
+    overwrite: bool,
+) -> dict[str, Any]:
+    scene_id = source_scene.name
+    satellite, acquired = _scene_details(scene_id)
+    result, quicklook, stage, coherence_status = _rapid2_sources(source_scene, scene_id)
+    bbox, center = _spatial_metadata(result)
+    location_label, countries, country_codes, location_source, state, state_code = _resolve_location(
+        bbox,
+        location,
+        country_boundaries or _default_boundaries_path(),
+        us_state_boundaries or _default_us_state_boundaries_path(),
+    )
+    destination = output_date_dir.resolve() / scene_id
+    destination.mkdir(parents=True, exist_ok=True)
+    result_tif_filename = f"{scene_id}_result.tif"
+    quicklook_filename = f"{scene_id}_quicklook.png"
+    result_filename = f"{scene_id}_results.zip"
+    processed = datetime.fromtimestamp(max(result.stat().st_mtime, quicklook.stat().st_mtime), timezone.utc)
+    metadata = {
+        "scene_id": scene_id,
+        "result_filename": result_filename,
+        "satellite": satellite,
+        "acquisition_time": acquired.isoformat().replace("+00:00", "Z"),
+        "processed_time": processed.isoformat().replace("+00:00", "Z"),
+        "location": location_label,
+        "countries": countries,
+        "country_codes": country_codes,
+        "location_source": location_source,
+        "state": state,
+        "state_code": state_code,
+        "bbox": bbox,
+        "center": center,
+        "product": RAPID2_PRODUCT,
+        "result_stage": stage,
+        "coherence_status": coherence_status,
+        "files": {"result": result_tif_filename, "attribute_table": f"{result_tif_filename}.aux.xml",
+                  "quicklook": quicklook_filename, "readme": "README.md"},
+    }
+    actions = {quicklook_filename: _copy_atomic(quicklook, destination / quicklook_filename, overwrite)}
+    actions["metadata.json"] = _write_metadata(destination / "metadata.json", metadata)
+    actions[result_filename] = _write_rapid2_archive(
+        destination / result_filename,
+        result,
+        result_tif_filename,
+        {quicklook_filename: quicklook, "metadata.json": destination / "metadata.json"},
+        _rapid2_readme(metadata),
+        overwrite,
+    )
+    LOG.info("PREPARED %s (%s, coherence %s)", destination, stage, coherence_status)
+    return {"scene_id": scene_id, "source": str(source_scene), "destination": str(destination),
+            "result_stage": stage, "coherence_status": coherence_status, "actions": actions}
+
+
 def prepare_scene(
     source_scene: Path,
     output_date_dir: Path,
@@ -332,6 +561,15 @@ def prepare_scene(
     """Prepare one downloadable result archive and its catalog metadata."""
     source_scene = source_scene.resolve()
     scene_id = source_scene.name
+    if (source_scene / RAPID2_RESULT_DIR).is_dir():
+        return _prepare_rapid2_scene(
+            source_scene,
+            output_date_dir,
+            location=location,
+            country_boundaries=country_boundaries,
+            us_state_boundaries=us_state_boundaries,
+            overwrite=overwrite,
+        )
     satellite, acquired = _scene_details(scene_id)
     masks = {f"{scene_id}_{suffix}.tif": Path("masks") / f"{scene_id}_{suffix}.tif" for suffix in MASK_SUFFIXES}
     masks = {name: relative for name, relative in masks.items() if (source_scene / relative).is_file()}

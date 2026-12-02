@@ -41,7 +41,8 @@ class FakeS3:
 
     def upload_file(self, path, bucket, key, ExtraArgs):
         self.upload_count += 1
-        self.objects[(bucket, key)] = {"body": Path(path).read_bytes(), "metadata": ExtraArgs["Metadata"]}
+        self.objects[(bucket, key)] = {"body": Path(path).read_bytes(), "metadata": ExtraArgs["Metadata"],
+                                       "cache_control": ExtraArgs.get("CacheControl")}
 
 
 class PublisherTests(unittest.TestCase):
@@ -71,6 +72,8 @@ class PublisherTests(unittest.TestCase):
                 {key.rsplit("/", 1)[-1] for _, key in client.objects},
                 {f"{scene.name}_results.zip", "metadata.json", "catalog.json"},
             )
+            for name in (f"{scene.name}_results.zip", "metadata.json"):
+                self.assertEqual(client.objects[("bucket", f"scenes/202608/{scene.name}/{name}")]["cache_control"], "no-cache")
             second = publish_scene(scene, config, client=client)
             self.assertEqual(client.upload_count, 2)
             self.assertTrue(all(item["action"] == "skipped" for item in second["files"]))
